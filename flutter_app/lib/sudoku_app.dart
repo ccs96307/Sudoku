@@ -5,9 +5,12 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_cropper/image_cropper.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'cloud_service.dart';
+import 'puzzle_scanner.dart';
 import 'sudoku_engine.dart';
 import 'theme_palette.dart';
 
@@ -45,6 +48,7 @@ class _SudokuHomeState extends State<SudokuHome> {
   static const _storageKey = 'still_sudoku_state_v1';
   final _prefs = SharedPreferencesAsync();
   final _focusNode = FocusNode();
+  final _imagePicker = ImagePicker();
   SudokuPalette _palette = SudokuPalette.all.first;
   SudokuGrid _grid = List.generate(9, (_) => List.filled(9, 0));
   SudokuGrid _givens = List.generate(9, (_) => List.filled(9, 0));
@@ -325,6 +329,99 @@ class _SudokuHomeState extends State<SudokuHome> {
       _message = 'Blank board ready. Enter clues, then tap Solve.';
     });
     unawaited(_save());
+  }
+
+  Future<void> _scanPuzzle() async {
+    if (_busy) return;
+    if (kIsWeb) {
+      setState(
+        () => _message = 'Photo scanning is available in the mobile app.',
+      );
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _message = 'Opening camera…';
+    });
+    try {
+      final photo = await _imagePicker.pickImage(
+        source: ImageSource.camera,
+        imageQuality: 100,
+      );
+      if (photo == null) {
+        if (mounted) setState(() => _busy = false);
+        return;
+      }
+      if (!mounted) return;
+      setState(() => _message = 'Crop the Sudoku board into the square.');
+      final cropped = await ImageCropper().cropImage(
+        sourcePath: photo.path,
+        aspectRatio: const CropAspectRatio(ratioX: 1, ratioY: 1),
+        compressFormat: ImageCompressFormat.png,
+        uiSettings: [
+          AndroidUiSettings(
+            toolbarTitle: 'Crop Sudoku board',
+            lockAspectRatio: true,
+            initAspectRatio: CropAspectRatioPreset.square,
+          ),
+          IOSUiSettings(
+            title: 'Crop Sudoku board',
+            aspectRatioLockEnabled: true,
+            resetAspectRatioEnabled: false,
+          ),
+        ],
+      );
+      if (cropped == null) {
+        if (mounted) setState(() => _busy = false);
+        return;
+      }
+      if (!mounted) return;
+      setState(() => _message = 'Reading the clues…');
+      final scannedGrid = await recognizeSudoku(cropped.path);
+      final clues = scannedGrid
+          .expand((row) => row)
+          .where((v) => v != 0)
+          .length;
+      if (clues == 0) {
+        throw const FormatException(
+          'No digits detected. Try a clearer, tightly cropped photo.',
+        );
+      }
+      if (!mounted) return;
+      setState(() => _busy = false);
+      final confirmedGrid = await showDialog<SudokuGrid>(
+        context: context,
+        builder: (_) => PuzzleScanReview(initialGrid: scannedGrid),
+      );
+      if (!mounted || confirmedGrid == null) return;
+      setState(() {
+        _grid = copyGrid(confirmedGrid);
+        _givens = copyGrid(confirmedGrid);
+        _solution = List.generate(9, (_) => List.filled(9, 0));
+        _notes = List.generate(81, (_) => <int>{});
+        _history.clear();
+        _selected = 40;
+        _seconds = 0;
+        _dailyDate = null;
+        _hintsUsed = 0;
+        _usedSolve = false;
+        _armedDigit = null;
+        _pencil = false;
+        _customPuzzle = true;
+        _message = isValidGrid(confirmedGrid)
+            ? 'Scanned ${confirmedGrid.expand((row) => row).where((v) => v != 0).length} clues. Tap Solve to check and solve.'
+            : 'Check the highlighted conflicts, then correct the scanned clues.';
+      });
+      await _save();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _message = error is FormatException
+            ? error.message
+            : 'Could not scan this photo. Try again with a clearer image.';
+      });
+    }
   }
 
   bool _hasConflictAt(int row, int column) {
@@ -1174,16 +1271,31 @@ class _SudokuHomeState extends State<SudokuHome> {
           ),
         ],
       ),
-      TextButton.icon(
-        onPressed: _busy ? null : _startCustomPuzzle,
-        icon: const Icon(Icons.grid_on_rounded, size: 16),
-        label: Text(
-          _customPuzzle ? 'Clear custom puzzle' : 'Enter your own puzzle',
-        ),
-        style: TextButton.styleFrom(
-          foregroundColor: _customPuzzle ? _palette.accent : _palette.muted,
-          visualDensity: VisualDensity.compact,
-        ),
+      Wrap(
+        alignment: WrapAlignment.center,
+        spacing: 8,
+        children: [
+          TextButton.icon(
+            onPressed: _busy ? null : _startCustomPuzzle,
+            icon: const Icon(Icons.grid_on_rounded, size: 16),
+            label: Text(
+              _customPuzzle ? 'Clear custom puzzle' : 'Enter your own puzzle',
+            ),
+            style: TextButton.styleFrom(
+              foregroundColor: _customPuzzle ? _palette.accent : _palette.muted,
+              visualDensity: VisualDensity.compact,
+            ),
+          ),
+          TextButton.icon(
+            onPressed: _busy ? null : _scanPuzzle,
+            icon: const Icon(Icons.document_scanner_outlined, size: 16),
+            label: const Text('Scan with camera'),
+            style: TextButton.styleFrom(
+              foregroundColor: _palette.accent,
+              visualDensity: VisualDensity.compact,
+            ),
+          ),
+        ],
       ),
       if (_message != null) ...[
         const SizedBox(height: 12),

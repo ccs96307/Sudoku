@@ -43,6 +43,8 @@ macOS and Xcode.
   solving.
 - Enter your own puzzle on a blank board; the app checks for conflicts and
   ambiguous clues before solving.
+- Scan a printed Sudoku with the camera. Crop the board, let on-device ML Kit
+  read each cell, review and correct the detected clues, then solve it locally.
 - Easy, medium, hard, and expert puzzle generation. Generation runs away from
   the UI thread and keeps puzzles uniquely solvable.
 - Local game and settings persistence through `SharedPreferencesAsync`.
