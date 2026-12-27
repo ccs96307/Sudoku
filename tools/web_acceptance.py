@@ -338,6 +338,112 @@ def migration(browser, url, practice, errors):
     ctx.close()
 
 
+def concurrent_edits(browser, url, errors):
+    """A stale timer, queued edits and a crashed tab must not undo a move."""
+    ctx = browser.new_context(locale="en")
+    first, other = ctx.new_page(), ctx.new_page()
+    for tab in (first, other):
+        watch(tab, errors, url)
+        tab.goto(url)
+        wait_for_game(tab)
+    assert snapshot(other)["id"] == snapshot(first)["id"]
+    first.locator("#hint").click()
+    new = snapshot(first)
+    assert new["hintsUsed"] == 1
+    # An implicit timer save in the older tab must reload, never overwrite.
+    assert not other.evaluate("save()")
+    expect(other.locator("#toast")).to_have_text(other.evaluate("t('newerSave')"))
+    assert other.evaluate("snapshot().grid") == new["grid"]
+    assert other.evaluate("store.active().then(row=>row.grid)") == new["grid"]
+    other.locator("#favorite").click()
+    assert snapshot(other)["favorite"]
+    # Multiple pending writes from the stale tab must all be rejected.
+    assert not first.evaluate("() => {hint(); hint(); return lastSaved;}")
+    assert first.evaluate("snapshot().favorite")
+    assert first.evaluate("snapshot().grid") == new["grid"]
+    first.locator("#hint").click()
+    latest = snapshot(first)
+    assert latest["hintsUsed"] == 2 and latest["favorite"]
+    assert not other.evaluate("save()")
+    other.close()
+    # Simulate a broken IndexedDB write. A reload while writes are still broken
+    # should retain the pending move, not switch to a different board.
+    first.evaluate("""() => {store.save = async () => {throw Error('quota');}}""")
+    first.locator("#hint").click()
+    expect(first.locator("#save-warning")).to_be_visible()
+    unsaved = first.evaluate("snapshot()")
+    assert unsaved["hintsUsed"] == 3
+    first.locator("#new-game").click()
+    assert not first.evaluate("lastSaved")
+    assert first.evaluate("state.id") == latest["id"]
+    assert first.evaluate("!!localStorage.getItem(PuzzleStore.journal)")
+    first.add_init_script("""document.addEventListener('DOMContentLoaded', () => {
+      const save = PuzzleStore.prototype.save;
+      PuzzleStore.prototype.save = async function(...args) {
+        if (!window.recover) throw Error('quota');
+        return save.apply(this, args);
+      };
+    });""")
+    first.reload()
+    first.wait_for_function("!busy && state.id")
+    expect(first.locator("#save-warning")).to_be_visible()
+    assert first.evaluate("snapshot().grid") == unsaved["grid"]
+    first.evaluate("window.recover = true")
+    first.locator("#retry-save").click()
+    expect(first.locator("#save-warning")).to_be_hidden()
+    assert snapshot(first)["grid"] == unsaved["grid"]
+    assert first.evaluate("store.active().then(g=>g.hintsUsed)") == 3
+    assert not first.evaluate("localStorage.getItem(PuzzleStore.journal)")
+    ctx.close()
+    print("PASS two tabs, queued stale writes, quota failure, reload and retry")
+
+
+def stored_history(browser, url, errors):
+    """Reopening an old version must not generate a replacement or a duplicate."""
+    ctx = browser.new_context(locale="en")
+    page = ctx.new_page()
+    watch(page, errors, url)
+    page.goto(url)
+    wait_for_game(page)
+    page.locator('[data-page="challenge"]').click()
+    daily = snapshot(page)
+    page.locator('[data-page="practice"]').click()
+    wait_for_game(page)
+    page.evaluate("""() => {
+        window.stillPuzzle = () => {throw new Error('Should reopen, not generate');};
+    }""")
+    page.locator('[data-page="challenge"]').click()
+    assert snapshot(page)["id"] == daily["id"]
+    assert snapshot(page)["original"] == daily["original"]
+    page.locator("#calendar-button").click()
+    for _ in range(3):
+        page.locator("#previous-month").click()
+    page.locator("#calendar [data-close]").click()
+    assert page.evaluate("store.page('recent').then(items=>items.length)") == 2
+    # Create 20 real blank puzzles, then open an item on page two.
+    page.locator('[data-page="solve"]').click()
+    wait_for_game(page)
+    for _ in range(19):
+        page.locator("#enter-puzzle").click()
+        wait_for_game(page)
+    page.locator("#library-button").click()
+    expect(page.locator("#puzzles button")).to_have_count(20)
+    page.locator("#next-page").click()
+    expect(page.locator("#puzzles button")).to_have_count(2)
+    expect(page.locator("#next-page")).to_be_disabled()
+    page.locator('#puzzles [data-id="' + daily["id"] + '"]').click()
+    assert snapshot(page)["id"] == daily["id"]
+    # Bad journal and malformed legacy entries must not replace the database.
+    page.evaluate("""() => {
+        localStorage.setItem(PuzzleStore.journal, '{"game":null,"ancestors":[]}');
+        localStorage.setItem(STORAGE_KEY, '{');
+    }""")
+    page.reload()
+    assert snapshot(page)["original"] == daily["original"]
+    ctx.close()
+    print("PASS historic snapshots, calendar browsing, 22-item paging and bad journal")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=pathlib.Path)
@@ -355,6 +461,8 @@ def main():
         print("Chromium", browser.version)
         sample = offline_play(browser, url, args, errors)
         migration(browser, url, sample, errors)
+        concurrent_edits(browser, url, errors)
+        stored_history(browser, url, errors)
         browser.close()
     assert not errors, errors
     print("PASS no external requests or unhandled browser errors")

@@ -51,7 +51,9 @@ let busy = true;
 let lastSaved = Promise.resolve(true);
 let lastTick = 0;
 let accumulated = 0;
-let lastJournal = null;
+// Keep the last committed revision and any subsequent, unconfirmed edits.
+// A journal may be recovered after any prefix of those writes made it to disk.
+let revisions;
 const emptyGrid = () => Array.from({length: 9}, () => Array(9).fill(0));
 const pad = (n) => String(n).padStart(2, '0');
 let today = civilDate();
@@ -130,7 +132,7 @@ function tick() {
 
 function snapshot() {
   return {
-    id: state.id, kind: state.kind, version: state.version,
+    revision: state.revision, id: state.id, kind: state.kind, version: state.version,
     dailyChallengeDate: state.dailyChallengeDate, difficulty: state.difficulty,
     original: state.original, grid: cloneGrid(state.grid),
     givens: state.givens, solution: state.solution, favorite: state.favorite,
@@ -142,30 +144,48 @@ function snapshot() {
   };
 }
 
-function save() {
+function clearJournal(journal) {
+  try {
+    if (journal && localStorage.getItem(PuzzleStore.journal) === journal) {
+      localStorage.removeItem(PuzzleStore.journal);
+    }
+  } catch (_) { /* The database transaction already committed. */ }
+}
+
+function save(edited = false, activate = edited) {
   if (!state.id) return Promise.resolve(true);
   tick();
+  const branch = revisions;
+  if (edited) {
+    state.revision = uniqueId();
+    branch.add(state.revision);
+  }
   const game = snapshot();
-  // One write-ahead copy protects the most recent turn across an abrupt reload.
+  const ancestors = [...branch];
   let journal = null;
   try {
-    journal = JSON.stringify(game);
+    journal = JSON.stringify({game, ancestors, activate});
     localStorage.setItem(PuzzleStore.journal, journal);
-    lastJournal = journal;
   } catch (_) { /* IndexedDB may still be available. */ }
   const pending = async () => {
+    if (branch !== revisions) {
+      clearJournal(journal);
+      return false;
+    }
     try {
       if (!store) store = await PuzzleStore.open();
-      await store.save(game);
-      if (journal && lastJournal === journal) {
-        try {
-          if (localStorage.getItem(PuzzleStore.journal) === journal) {
-            localStorage.removeItem(PuzzleStore.journal);
-          }
-        } catch (_) { /* The database transaction already committed. */ }
+      const newer = await store.save(game, ancestors, activate);
+      if (newer) {
+        adopt(newer, 'restored');
+        showToast(translate('newerSave'));
+      } else {
+        for (const revision of ancestors) {
+          if (revision !== game.revision) branch.delete(revision);
+        }
       }
+      clearJournal(journal);
       $('#save-warning').hidden = true;
-      return true;
+      return !newer;
     } catch (_) {
       $('#save-warning').hidden = false;
       return false;
@@ -186,7 +206,18 @@ function validated(saved) {
   if ((saved.customPuzzle && !isDraft) || (!isDraft && (!valid(saved.solution) || !saved.solution.flat().every(Boolean) ||
       !valid(saved.givens) || !matchesPuzzle(saved.givens, saved.solution) ||
       !matchesPuzzle(saved.givens, saved.grid)))) throw new Error('Inconsistent record');
-  if (saved.kind === 'challenge' && !saved.dailyChallengeDate) throw new Error('Missing date');
+  if (saved.kind === 'challenge') {
+    const day = saved.dailyChallengeDate;
+    const date = new Date(day + 'T00:00:00Z');
+    if (typeof day !== 'string' || !Number.isFinite(date.getTime()) ||
+        date.toISOString().slice(0, 10) !== day || !LEVELS.includes(saved.difficulty)) {
+      throw new Error('Invalid date or difficulty');
+    }
+  }
+  if (!['manual', 'photo'].includes(saved.kind) &&
+      JSON.stringify(saved.givens) !== JSON.stringify(saved.original)) {
+    throw new Error('Original board changed');
+  }
   return saved;
 }
 
@@ -195,6 +226,8 @@ function adopt(saved, message) {
   const page = ['manual', 'photo'].includes(saved.kind) ? 'solve' : saved.kind;
   activePage = page;
   Object.assign(state, saved);
+  state.revision = saved.revision ?? null;
+  revisions = new Set([state.revision]);
   state.notes = Array.from({length: 81}, (_, i) => new Set(
       Array.isArray(saved.notes?.[i]) ? saved.notes[i].filter(
           (value) => Number.isInteger(value) && value >= 1 && value <= 9) : []));
@@ -255,8 +288,7 @@ async function switchPuzzle(load, message) {
     const next = await load();
     if (!next) throw new Error('Missing puzzle');
     adopt(next, next.savedAt ? 'restored' : message);
-    await save();
-    return true;
+    return await save(false, true);
   } catch (_) {
     showToast(translate('loadError'));
     if (state.id) updatePage();
@@ -475,7 +507,7 @@ function enter(value, index = state.selected) {
     }
     else setStatus('nextStep');
   }
-  save(); render(index);
+  save(true); render(index);
 }
 function celebrate() {
   if (celebrationShown || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -502,7 +534,7 @@ function erase() {
   const index = state.selected, row = Math.floor(index / 9), col = index % 9;
   if (state.givens[row][col]) return;
   state.history.push({type: 'cell', index, value: state.grid[row][col], notes: [...state.notes[index]]});
-  state.grid[row][col] = 0; state.notes[index].clear(); save(); render();
+  state.grid[row][col] = 0; state.notes[index].clear(); save(true); render();
 }
 function undo() {
   if (busy) return;
@@ -527,7 +559,7 @@ function undo() {
   }
   tick();
   setStatus('undone');
-  save(); render();
+  save(true); render();
 }
 function solvePuzzle() {
   if (busy) return;
@@ -573,7 +605,7 @@ function solvePuzzle() {
   state.usedSolve = true;
   $('#notes').classList.remove('active');
   setStatus('solvedUndo');
-  save(); render();
+  save(true); render();
   [...boardElement.children].forEach((cell, index) => {
     const row = Math.floor(index / 9), col = index % 9;
     if (state.givens[row][col]) return;
@@ -626,27 +658,38 @@ async function start() {
   applyTheme(preferences.theme);
   const wanted = location.hash.slice(1);
   let active = null;
+  let pending = null;
+  let journal = null;
+  try {
+    journal = localStorage.getItem(PuzzleStore.journal);
+    const row = JSON.parse(journal);
+    if (Array.isArray(row?.ancestors) &&
+        row.ancestors.includes(validated(row.game).revision ?? null)) pending = row;
+  } catch (_) { /* Incomplete journals never shadow a committed game. */ }
   try {
     store = await PuzzleStore.open();
-    try {
-      const row = JSON.parse(localStorage.getItem(PuzzleStore.journal));
-      if (row) {
-        const existing = await store.get('games', row.id);
-        if (!existing || row.savedAt >= existing.savedAt) await store.save(validated(row));
-        localStorage.removeItem(PuzzleStore.journal);
-      }
-    } catch (_) { /* Ignore an incomplete journal, not committed saves. */ }
+    if (pending) {
+      await store.save(pending.game, pending.ancestors, pending.activate);
+      clearJournal(journal);
+      pending = null;
+    }
     active = await store.active();
     if (!active) active = loadLegacy();
     if (active) adopt(active, 'restored');
   } catch (_) {
     showToast(translate('loadError'));
-    active = null;
+    // Even if the database is still unavailable, keep the latest move on
+    // screen and in the journal. Never silently replace it with a fresh grid.
+    active = pending?.game || null;
+    if (active) {
+      adopt(active, 'restored');
+      revisions = new Set(pending.ancestors);
+    }
   }
   busy = false;
   $('.app-shell').inert = false;
   if (active) {
-    await save();
+    await save(false, true);
     if (wanted !== activePage && PAGES.includes(wanted)) await navigate(wanted);
   } else if (store && PAGES.includes(wanted)) {
     await navigate(wanted);
@@ -667,17 +710,17 @@ $('#undo').addEventListener('click', undo);
 $('#erase').addEventListener('click', erase);
 $('#hint').addEventListener('click', hint);
 $('#solve').addEventListener('click', solvePuzzle);
-$('#retry-save').addEventListener('click', save);
+$('#retry-save').addEventListener('click', () => save(false, true));
 $('#favorite').addEventListener('click', () => {
   state.favorite = !state.favorite;
   render();
-  save();
+  save(true);
 });
 $('#notes').addEventListener('click', () => {
   state.noteMode = !state.noteMode;
   setStatus(state.noteMode ? 'notesOn' : 'notesOff');
   render();
-  save();
+  save(true);
 });
 
 function applyTheme(themeId) {

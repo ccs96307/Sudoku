@@ -46,18 +46,35 @@ class PuzzleStore {
     return id ? this.get('games', id) : null;
   }
 
-  save(game) {
-    const {id, kind, difficulty, seconds, savedAt, favorite, status} = game;
-    const page = kind === 'manual' || kind === 'photo' ? 'solve' : kind;
-    const item = {id, kind, page, difficulty, seconds, status, savedAt,
-      star: favorite ? 1 : 0};
-    if (kind === 'challenge') item.day = game.dailyChallengeDate;
+  // Compare and put inside one transaction. Only edits change the revision:
+  // two timers may coexist, but a stale tab cannot undo the other tab's move.
+  save(game, ancestors, activate = true) {
     const tx = this.db.transaction(['games', 'listing', 'settings'], 'readwrite');
-    tx.objectStore('games').put(game);
-    tx.objectStore('listing').put(item);
-    tx.objectStore('settings').put(id, 'active');
+    const games = tx.objectStore('games');
+    const request = games.get(game.id);
+    let conflict = null;
+    request.onsuccess = () => {
+      const old = request.result;
+      if (old && (!ancestors.includes(old.revision ?? null) ||
+          old.kind !== game.kind || old.version !== game.version ||
+          (old.version === 'v1' && old.difficulty !== game.difficulty) ||
+          old.dailyChallengeDate !== game.dailyChallengeDate ||
+          JSON.stringify(old.original) !== JSON.stringify(game.original))) {
+        conflict = old;
+        return;
+      }
+      const {id, kind, difficulty, savedAt, favorite, status} = game;
+      const seconds = Math.max(old?.seconds || 0, game.seconds);
+      const page = kind === 'manual' || kind === 'photo' ? 'solve' : kind;
+      const item = {id, kind, page, difficulty, seconds, status, savedAt,
+        star: favorite ? 1 : 0};
+      if (kind === 'challenge') item.day = game.dailyChallengeDate;
+      games.put({...game, seconds});
+      tx.objectStore('listing').put(item);
+      if (!old || activate) tx.objectStore('settings').put(id, 'active');
+    };
     return new Promise((resolve, reject) => {
-      tx.oncomplete = () => resolve(id);
+      tx.oncomplete = () => resolve(conflict);
       tx.onabort = () => reject(tx.error || new Error('Save aborted'));
     });
   }
