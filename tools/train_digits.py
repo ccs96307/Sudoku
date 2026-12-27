@@ -7,6 +7,7 @@
 See docs/SCANNING.md for provenance, license and input generation. No digit or
 photo data is downloaded or read by the installed app at training time.
 """
+
 import argparse
 import base64
 import json
@@ -45,6 +46,7 @@ def fit(inputs, labels):
 
 
 def main():
+    """Write a new model, optionally validating on training-only folds."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("features", type=Path)
     parser.add_argument("model", type=Path)

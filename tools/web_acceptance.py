@@ -3,6 +3,7 @@
 Run: uv run --no-project --with playwright python tools/web_acceptance.py
 Only an isolated browser context and a loopback static HTTP server are used.
 """
+
 import argparse
 import contextlib
 import functools
@@ -10,10 +11,10 @@ import http.server
 import json
 import pathlib
 import shutil
+import tempfile
 import threading
 
 from playwright.sync_api import expect, sync_playwright
-
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -21,26 +22,36 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 class StaticFiles(http.server.SimpleHTTPRequestHandler):
     """Serve only the public site, including its service worker."""
 
+    def translate_path(self, path):
+        """Exercise the same relative paths as a nested GitHub Pages site."""
+        if self.server.prefix and path.startswith(self.server.prefix):
+            path = path[len(self.server.prefix) :]
+        return super().translate_path(path)
+
     def do_GET(self):
+        """Drop the OCR model on demand to test partial deployments."""
         if self.path.endswith("/digits.bin") and self.server.incomplete:
             self.send_error(503, "Simulated interrupted deployment")
         else:
             super().do_GET()
 
     def log_message(self, *args):
+        """Report missing resources without logging private filesystem paths."""
         if args and len(args) > 1 and str(args[1]) == "404":
             print("Missing static resource:", args)
 
 
 @contextlib.contextmanager
-def site(incomplete=False):
+def site(incomplete=False, prefix=""):
+    """Serve the static site through an ephemeral loopback port."""
     handler = functools.partial(StaticFiles, directory=str(ROOT / "web"))
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.incomplete = incomplete
+    server.prefix = prefix
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}/"
+        yield f"http://127.0.0.1:{server.server_port}{prefix}/"
     finally:
         server.shutdown()
         server.server_close()
@@ -48,46 +59,63 @@ def site(incomplete=False):
 
 
 def watch(page, errors, url):
+    """Record uncaught page errors and nonlocal resource requests."""
     page.set_default_timeout(7500)
     page.on("pageerror", lambda error: errors.append(str(error)))
-    page.on("request", lambda request: errors.append(request.url)
-            if not request.url.startswith((url, "blob:", "data:")) else None)
+    page.on(
+        "request",
+        lambda request: (
+            errors.append(request.url)
+            if not request.url.startswith((url, "blob:", "data:"))
+            else None
+        ),
+    )
 
 
 def wait_for_game(page):
+    """Wait for UI readiness and a committed save."""
     page.wait_for_function("state.id && !busy")
     expect(page.locator("#board .cell")).to_have_count(81)
     assert page.evaluate("lastSaved")
 
 
 def snapshot(page):
+    """Return a stable, serialized copy of a new or resumed game."""
     wait_for_game(page)
     return page.evaluate("snapshot()")
 
 
 def shoot(page, out, name):
+    """Write optional browser evidence after transitions end."""
     if out:
         page.wait_for_timeout(450)
         page.screenshot(path=out / (name + ".png"), full_page=True)
 
 
 def offline_play(browser, url, args, errors):
-    """Exercise the installed shell, local midnight, recovery and mode changes."""
-    ctx = browser.new_context(locale="zh-TW", timezone_id="Asia/Taipei",
-                              reduced_motion="reduce",
-                              viewport={"width": 390, "height": 844})
+    """Test the cached game, local midnight, recovery and mode changes."""
+    ctx = browser.new_context(
+        locale="zh-TW",
+        timezone_id="Asia/Taipei",
+        reduced_motion="reduce",
+        viewport={"width": 390, "height": 844},
+    )
     page = ctx.new_page()
     watch(page, errors, url)
     page.clock.set_fixed_time("2028-02-29T15:59:58Z")
     page.goto(url)
     practice = snapshot(page)
-    expect(page.locator("#offline-status")).to_have_attribute("data-i18n", "offlineReady")
+    expect(page.locator("#offline-status")).to_have_attribute(
+        "data-i18n", "offlineReady"
+    )
     page.evaluate("navigator.serviceWorker.ready.then(() => true)")
     page.wait_for_function("navigator.serviceWorker.controller !== null")
     ctx.set_offline(True)
     page.reload()
     assert snapshot(page)["id"] == practice["id"]
-    expect(page.locator("#offline-status")).to_have_attribute("data-i18n", "offlineReady")
+    expect(page.locator("#offline-status")).to_have_attribute(
+        "data-i18n", "offlineReady"
+    )
     assert practice["kind"] == "practice"
     assert page.locator("#privacy").text_content() == "隱私權政策"
     policy = ctx.new_page()
@@ -122,7 +150,8 @@ def offline_play(browser, url, args, errors):
     expect(page.locator('[data-date="2028-03-02"]')).to_be_disabled()
     page.locator("#previous-month").click()
     expect(page.locator('[data-date="2028-02-29"]')).to_have_attribute(
-        "data-status", "playing")
+        "data-status", "playing"
+    )
     page.locator('[data-date="2028-02-29"]').click()
     assert snapshot(page)["grid"] == february["grid"]
     page.locator("#solve").click()
@@ -131,7 +160,8 @@ def offline_play(browser, url, args, errors):
     assert snapshot(page)["status"] == "revealed"
     page.locator("#calendar-button").click()
     expect(page.locator('[data-date="2028-02-29"]')).to_have_attribute(
-        "data-status", "revealed")
+        "data-status", "revealed"
+    )
     page.locator("#calendar [data-close]").click()
     page.locator("#undo").click()
     restored = snapshot(page)
@@ -147,7 +177,8 @@ def offline_play(browser, url, args, errors):
     assert complete["grid"] == complete["solution"]
     page.locator("#calendar-button").click()
     expect(page.locator('[data-date="2028-02-29"]')).to_have_attribute(
-        "data-status", "completed")
+        "data-status", "completed"
+    )
     shoot(page, args.output, "web-calendar")
     page.locator("#daily-level").select_option("hard")
     page.locator('[data-date="2028-02-29"]').click()
@@ -177,15 +208,21 @@ def offline_play(browser, url, args, errors):
     assert not snapshot(page)["noteMode"]
     assert not any(sum(snapshot(page)["grid"], []))
     page.locator("#solve").click()
-    expect(page.locator("#status")).to_have_text(page.evaluate("t('manualEmpty')"))
+    expect(page.locator("#status")).to_have_text(
+        page.evaluate("t('manualEmpty')")
+    )
     page.keyboard.press("7")
     page.keyboard.press("ArrowRight")
     page.keyboard.press("7")
     page.locator("#solve").click()
-    expect(page.locator("#status")).to_have_text(page.evaluate("t('manualConflict')"))
+    expect(page.locator("#status")).to_have_text(
+        page.evaluate("t('manualConflict')")
+    )
     page.locator("#erase").click()
     page.locator("#solve").click()
-    expect(page.locator("#status")).to_have_text(page.evaluate("t('manualMultiple')"))
+    expect(page.locator("#status")).to_have_text(
+        page.evaluate("t('manualMultiple')")
+    )
     page.locator("#enter-puzzle").click()
     blank = snapshot(page)
     for i, n in enumerate(sum(february["givens"], [])):
@@ -210,8 +247,10 @@ def offline_play(browser, url, args, errors):
         assert generated["kind"] == "practice"
         assert generated["original"] == generated["givens"]
         assert page.evaluate("countSolutions(state.grid)") == 1
-    print("PASS offline: leap-day rollover, independent levels, hints, normal finish, "
-          "reveal/undo, notes, favorite, solver and all practice difficulties")
+    print(
+        "PASS offline: leap-day rollover, levels, hints, normal finish, "
+        "reveal/undo, notes, favorite, solver and all practice difficulties"
+    )
     page.locator("#language-button").click()
     expect(page.locator("html")).to_have_attribute("lang", "en")
     page.locator("#settings-button").click()
@@ -219,7 +258,9 @@ def offline_play(browser, url, args, errors):
     page.locator(".palette-card").nth(3).click()
     page.locator(".settings-done").click()
     theme = page.evaluate("preferences.theme")
-    assert theme == page.locator(".palette-card").nth(3).get_attribute("data-theme")
+    assert theme == page.locator(".palette-card").nth(3).get_attribute(
+        "data-theme"
+    )
     page.locator("#settings-button").click()
     page.locator(".palette-card").nth(4).click()
     page.keyboard.press("Escape")
@@ -235,20 +276,28 @@ def offline_play(browser, url, args, errors):
     marks = page.locator(".cell.selected.note")
     expect(marks).to_have_text("123456789")
     expect(marks.locator("span")).to_have_count(9)
-    for width, height in [(320, 650), (360, 740), (390, 844), (768, 1024),
-                          (1024, 768), (1440, 980)]:
+    for width, height in [
+        (320, 650),
+        (360, 740),
+        (390, 844),
+        (768, 1024),
+        (1024, 768),
+        (1440, 980),
+    ]:
         page.set_viewport_size({"width": width, "height": height})
-        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= innerWidth"
+        )
         board = page.locator("#board").bounding_box()
         assert abs(board["width"] - board["height"]) < 2
         assert page.locator("#solve").bounding_box()["x"] >= 0
         assert marks.evaluate("""cell => {
           const b = cell.getBoundingClientRect();
-          const children = [...cell.children].map(el=>el.getBoundingClientRect());
-          return children.every(r=>r.left >= b.left && r.right <= b.right &&
+          const rects = [...cell.children].map(el=>el.getBoundingClientRect());
+          return rects.every(r=>r.left >= b.left && r.right <= b.right &&
               r.top >= b.top && r.bottom <= b.bottom) &&
-              children[0].top === children[2].top &&
-              children[0].left === children[6].left && children[0].top < children[6].top;
+              rects[0].top === rects[2].top &&
+              rects[0].left === rects[6].left && rects[0].top < rects[6].top;
         }""")
         if width in (390, 1440):
             shoot(page, args.output, f"web-practice-{width}")
@@ -256,7 +305,7 @@ def offline_play(browser, url, args, errors):
         test_scan(page, args.photos, args.output)
         if args.batch:
             batch_scan(page, args.photos, args.output)
-    print("PASS preferences, preview/cancel, bilingual reload and 6 viewport sizes")
+    print("PASS preferences, preview/cancel, language and 6 viewport sizes")
     ctx.close()
     return practice
 
@@ -267,30 +316,67 @@ def batch_scan(page, folder, output):
     for file in sorted(folder.glob("*.jpg")):
         page.locator("#scan").click()
         page.locator("#photo-file").set_input_files(file)
-        page.wait_for_function("""!document.querySelector('#scan-review').hidden ||
+        page.wait_for_function("""
+            !document.querySelector('#scan-review').hidden ||
             !document.querySelector('#scan-crop').hidden ||
-            document.querySelector('#scan-message').textContent===t('scanError')""")
-        expected = "".join(" ".join(
-            file.with_suffix(".dat").read_text().splitlines()[2:]).split())
+            document.querySelector('#scan-message').textContent===t('scanError')
+        """)
+        expected = "".join(
+            " ".join(
+                file.with_suffix(".dat").read_text().splitlines()[2:]
+            ).split()
+        )
         row = {"file": file.name, "expected": expected, "digits": None}
         if page.locator("#scan-review").is_visible():
-            row.update(page.evaluate("""() => {
-              const cells = [...document.querySelectorAll('#review-board button')];
-              const errors = name => cells.flatMap((c,i)=>c.classList.contains(name)?[i]:[]);
+            row.update(
+                page.evaluate("""() => {
+              const cells = [...$('#review-board').children];
+              const errors = name => cells.flatMap(
+                  (c,i)=>c.classList.contains(name)?[i]:[]);
               return {
                 digits: cells.map(c=>Number(c.textContent)||0).join(''),
                 uncertain: errors('uncertain'), conflicts: errors('bad')
               };
-            }"""))
+            }""")
+            )
         records.append(row)
-        page.locator("#scanner [data-close]").click()
+        if not row["digits"]:
+            page.locator("#scanner [data-close]").click()
+            continue
+        # Judge first, then repair only the errors through the same controls
+        # that players use. Never supply reference data to the recognizer.
+        for index, (seen, target) in enumerate(
+            zip(row["digits"], expected, strict=True)
+        ):
+            if seen != target:
+                if target == "0":
+                    page.locator("#erase-scan").click()
+                else:
+                    page.locator("#brushes button").nth(int(target) - 1).click()
+                page.locator("#review-board button").nth(index).click()
+        last_id = page.evaluate("state.id")
+        page.locator("#solve-scan").click()
+        page.wait_for_function(
+            "id => state.id !== id && !busy && state.kind === 'photo' "
+            "&& isSolved()",
+            arg=last_id,
+        )
+        solved = snapshot(page)
+        assert solved["status"] == "revealed"
+        assert "".join(map(str, sum(solved["original"], []))) == expected
+        assert page.evaluate("countSolutions(state.original)") == 1
+        assert page.evaluate(
+            "valid(state.grid) && state.grid.flat().every(Boolean)"
+        )
     if output:
         (output / "browser-ocr.ndjson").write_text(
-            "".join(json.dumps(r) + "\n" for r in records))
+            "".join(json.dumps(r) + "\n" for r in records)
+        )
     exact = sum(r["expected"] == r["digits"] for r in records)
     located = sum(bool(r["digits"]) for r in records)
     print(f"Web OCR: {located}/{len(records)} located, {exact} exact")
-    assert len(records) == 40 and located >= 39 and exact >= 32
+    assert len(records) == 40 and located == 40 and exact >= 36
+    print("PASS all 40 photos corrected where necessary and uniquely solved")
 
 
 def test_scan(page, folder, output):
@@ -313,11 +399,15 @@ def test_scan(page, folder, output):
     page.locator("#scan").click()
     page.locator("#camera").set_input_files(folder / "image25.jpg")
     expect(page.locator("#review-board button")).to_have_count(81)
-    expected = "".join(" ".join(
-        (folder / "image25.dat").read_text().splitlines()[2:]).split())
+    expected = "".join(
+        " ".join((folder / "image25.dat").read_text().splitlines()[2:]).split()
+    )
     values = page.locator("#review-board button").all_text_contents()
-    wrong = [i for i, n in enumerate(values)
-             if (n if n.isdigit() else "0") != expected[i]]
+    wrong = [
+        i
+        for i, n in enumerate(values)
+        if (n if n.isdigit() else "0") != expected[i]
+    ]
     assert len(wrong) <= 2, wrong
     for index in wrong:
         number = int(expected[index])
@@ -339,19 +429,35 @@ def test_scan(page, folder, output):
     wait_for_game(page)
     page.locator("#undo").click()
     assert snapshot(page)["grid"] == solved["original"]
-    print("PASS offline Web Worker: photo, corners, cancel, compare, "
-          f"correct {len(wrong)} cells, solve, reload and undo")
+    print(
+        "PASS offline Web Worker: photo, corners, cancel, compare, "
+        f"correct {len(wrong)} cells, solve, reload and undo"
+    )
 
 
 def migration(browser, url, practice, errors):
+    """Read the former single-game slot exactly once."""
     ctx = browser.new_context(locale="en")
     page = ctx.new_page()
     watch(page, errors, url)
-    saved = {k: practice[k] for k in ("grid", "givens", "solution", "selected",
-                                    "notes", "difficulty", "savedAt")}
+    saved = {
+        k: practice[k]
+        for k in (
+            "grid",
+            "givens",
+            "solution",
+            "selected",
+            "notes",
+            "difficulty",
+            "savedAt",
+        )
+    }
     saved["seconds"] = 240
-    page.add_init_script("localStorage.setItem('still-sudoku-v1', " +
-                         repr(json.dumps(saved)) + ")")
+    page.add_init_script(
+        "localStorage.setItem('still-sudoku-v1', "
+        + repr(json.dumps(saved))
+        + ")"
+    )
     page.goto(url)
     restored = snapshot(page)
     assert restored["id"].startswith("legacy:")
@@ -378,7 +484,9 @@ def concurrent_edits(browser, url, errors):
     assert new["hintsUsed"] == 1
     # An implicit timer save in the older tab must reload, never overwrite.
     assert not other.evaluate("save()")
-    expect(other.locator("#toast")).to_have_text(other.evaluate("t('newerSave')"))
+    expect(other.locator("#toast")).to_have_text(
+        other.evaluate("t('newerSave')")
+    )
     assert other.evaluate("snapshot().grid") == new["grid"]
     assert other.evaluate("store.active().then(row=>row.grid)") == new["grid"]
     other.locator("#favorite").click()
@@ -394,7 +502,9 @@ def concurrent_edits(browser, url, errors):
     other.close()
     # Simulate a broken IndexedDB write. A reload while writes are still broken
     # should retain the pending move, not switch to a different board.
-    first.evaluate("""() => {store.save = async () => {throw Error('quota');}}""")
+    first.evaluate(
+        """() => {store.save = async () => {throw Error('quota');}}"""
+    )
     first.locator("#hint").click()
     expect(first.locator("#save-warning")).to_be_visible()
     unsaved = first.evaluate("snapshot()")
@@ -403,7 +513,8 @@ def concurrent_edits(browser, url, errors):
     assert not first.evaluate("lastSaved")
     assert first.evaluate("state.id") == latest["id"]
     assert first.evaluate("!!localStorage.getItem(PuzzleStore.journal)")
-    first.add_init_script("""document.addEventListener('DOMContentLoaded', () => {
+    first.add_init_script("""
+    document.addEventListener('DOMContentLoaded', () => {
       const save = PuzzleStore.prototype.save;
       PuzzleStore.prototype.save = async function(...args) {
         if (!window.recover) throw Error('quota');
@@ -425,7 +536,7 @@ def concurrent_edits(browser, url, errors):
 
 
 def stored_history(browser, url, errors):
-    """Reopening an old version must not generate a replacement or a duplicate."""
+    """Reopen snapshots without regenerating or creating duplicates."""
     ctx = browser.new_context(locale="en")
     page = ctx.new_page()
     watch(page, errors, url)
@@ -436,7 +547,7 @@ def stored_history(browser, url, errors):
     page.locator('[data-page="practice"]').click()
     wait_for_game(page)
     page.evaluate("""() => {
-        window.stillPuzzle = () => {throw new Error('Should reopen, not generate');};
+        window.stillPuzzle = () => {throw new Error('Must reopen');};
     }""")
     page.locator('[data-page="challenge"]').click()
     assert snapshot(page)["id"] == daily["id"]
@@ -461,30 +572,90 @@ def stored_history(browser, url, errors):
     assert snapshot(page)["id"] == daily["id"]
     # Bad journal and malformed legacy entries must not replace the database.
     page.evaluate("""() => {
-        localStorage.setItem(PuzzleStore.journal, '{"game":null,"ancestors":[]}');
+        localStorage.setItem(PuzzleStore.journal,
+            '{"game":null,"ancestors":[]}');
         localStorage.setItem(STORAGE_KEY, '{');
     }""")
     page.reload()
     assert snapshot(page)["original"] == daily["original"]
     ctx.close()
-    print("PASS historic snapshots, calendar browsing, 22-item paging and bad journal")
+    print("PASS snapshots, calendar browsing, 22-item paging and bad journal")
+
+
+def cold_offline(pw, chrome, errors):
+    """Relaunch Chromium after the local server is completely shut down."""
+    with tempfile.TemporaryDirectory() as profile:
+
+        def launch():
+            return pw.chromium.launch_persistent_context(
+                profile, executable_path=chrome, headless=True, locale="en"
+            )
+
+        with site(prefix="/Sudoku") as url:
+            context = launch()
+            page = context.pages[0]
+            watch(page, errors, url)
+            page.goto(url)
+            wait_for_game(page)
+            expect(page.locator("#offline-status")).to_have_attribute(
+                "data-i18n", "offlineReady"
+            )
+            page.wait_for_function("!!navigator.serviceWorker.controller")
+            page.locator('[data-page="challenge"]').click()
+            wait_for_game(page)
+            page.locator("#hint").click()
+            page.locator("#favorite").click()
+            game = snapshot(page)
+            assert game["favorite"] and game["hintsUsed"] == 1
+            context.close()
+        # No HTTP server, no network emulation: only persistent caches remain.
+        context = launch()
+        page = context.pages[0]
+        watch(page, errors, url)
+        page.goto(url + "?installed=1")
+        resumed = snapshot(page)
+        for name in ("id", "grid", "favorite", "hintsUsed", "original"):
+            assert resumed[name] == game[name], name
+        expect(page.locator("#offline-status")).to_have_attribute(
+            "data-i18n", "offlineReady"
+        )
+        page.locator('[data-page="practice"]').click()
+        wait_for_game(page)
+        page.locator("#new-game").click()
+        assert snapshot(page)["id"].startswith("practice:v1:")
+        context.close()
+    print("PASS cold Chromium restart and new puzzle with origin shut down")
 
 
 def main():
+    """Run each scenario in isolation and fail on any external traffic."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=pathlib.Path)
     parser.add_argument("--batch", action="store_true")
-    parser.add_argument("--photos", type=pathlib.Path,
-                        help="Extracted V2 test folder, see docs/SCANNING.md")
-    parser.add_argument("--chrome", default=shutil.which("google-chrome") or
-                        shutil.which("chromium"))
+    parser.add_argument(
+        "--photos",
+        type=pathlib.Path,
+        help="Extracted V2 test folder, see docs/SCANNING.md",
+    )
+    parser.add_argument(
+        "--engine",
+        choices=("chromium", "firefox", "webkit"),
+        default="chromium",
+    )
+    parser.add_argument(
+        "--chrome",
+        default=shutil.which("google-chrome") or shutil.which("chromium"),
+    )
     args = parser.parse_args()
     if args.output:
         args.output.mkdir(parents=True, exist_ok=True)
     errors = []
-    with site() as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=args.chrome, headless=True)
-        print("Chromium", browser.version)
+    with site(prefix="/Sudoku") as url, sync_playwright() as pw:
+        browser = getattr(pw, args.engine).launch(
+            executable_path=args.chrome if args.engine == "chromium" else None,
+            headless=True,
+        )
+        print(args.engine, browser.version, flush=True)
         sample = offline_play(browser, url, args, errors)
         migration(browser, url, sample, errors)
         concurrent_edits(browser, url, errors)
@@ -495,11 +666,16 @@ def main():
             page.goto(incomplete)
             wait_for_game(page)
             expect(page.locator("#offline-status")).to_have_attribute(
-                "data-i18n", "offlineFailed")
+                "data-i18n", "offlineFailed"
+            )
             assert not page.evaluate("!!navigator.serviceWorker.controller")
-            print("PASS failed model download is not advertised as offline ready")
+            print(
+                "PASS failed model download is not advertised as offline ready"
+            )
             page.close()
         browser.close()
+        if args.engine == "chromium":
+            cold_offline(pw, args.chrome, errors)
     assert not errors, errors
     print("PASS no external requests or unhandled browser errors")
 
