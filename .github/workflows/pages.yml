@@ -2,7 +2,7 @@ name: Deploy Sudoku web app to GitHub Pages
 
 on:
   push:
-    branches: [master, main]
+    branches: [main]
     paths: ["web/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 

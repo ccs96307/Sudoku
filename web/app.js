@@ -1,9 +1,7 @@
 'use strict';
 
-const SIZE = 9;
 const STORAGE_KEY = 'still-sudoku-v1';
 const PREFERENCES_KEY = 'still-sudoku-preferences-v1';
-const TARGET_CLUES = {easy: 40, medium: 34, hard: 29, expert: 25};
 const THEMES = [
   ['midnight-garden','Midnight Garden','#101918','#172320','#1d2a27','#30423b','#eef2e7','#91a39a','#c4e7a2','#14231b','#fff0cf','#82dcff','#41634f','#202e2a','#344c3c','#ff9385','#482e2b'],
   ['arctic-aurora','Arctic Aurora','#0b1522','#132235','#1b2e45','#34506d','#edf7ff','#9cb5c8','#83e6ff','#082033','#fff1c2','#8bd0ff','#235b77','#1a3044','#25465d','#ff9a9a','#542b3a'],
@@ -31,15 +29,14 @@ const boardElement = $('#board');
 const numberPad = $('#number-pad');
 const statusElement = $('#status');
 const timerElement = $('#timer');
-const state = {grid: [], givens: [], solution: [], selected: 0, notes: Array.from({length: 81}, () => new Set()), noteMode: false, history: [], seconds: 0, startedAt: Date.now(), dailyChallengeDate: null, hintsUsed: 0, usedSolve: false, customPuzzle: false, savedAt: 0};
+const state = {grid: [], seconds: 0, history: []};
 let toastTimeout;
 let armedDigit = null;
 let preferences = {theme: 'midnight-garden', rapidEntry: true};
 let celebrationShown = false;
 let originalTheme = preferences.theme;
 let pendingTheme = preferences.theme;
-let timerHandle;
-let activePage = 'solve';
+let activePage;
 const translate = (key, values) => window.t ? window.t(key, values) : key;
 let statusMessage = ['fresh', {}];
 function setStatus(key, values = {}) {
@@ -47,33 +44,262 @@ function setStatus(key, values = {}) {
   statusElement.textContent = translate(key, values);
 }
 
-function setPage(page, {resetDaily = true} = {}) {
-  if (page === 'solve' && resetDaily && state.dailyChallengeDate) newGame();
-  activePage = page === 'challenge' ? 'challenge' : 'solve';
-  $('#solve-page').hidden = activePage !== 'solve';
-  $('#challenge-page').hidden = activePage !== 'challenge';
-  document.querySelectorAll('.page-tab').forEach((button) => {
+const LEVELS = ['easy', 'medium', 'hard', 'expert'];
+const PAGES = ['challenge', 'practice', 'solve'];
+let store;
+let busy = true;
+let lastSaved = Promise.resolve(true);
+let lastTick = 0;
+let accumulated = 0;
+let lastJournal = null;
+const emptyGrid = () => Array.from({length: 9}, () => Array(9).fill(0));
+const pad = (n) => String(n).padStart(2, '0');
+let today = civilDate();
+const formatTime = (seconds) => pad(Math.floor(seconds / 60)) + ':' + pad(seconds % 60);
+
+function civilDate(date = new Date()) {
+  return [String(date.getFullYear()).padStart(4, '0'), pad(date.getMonth() + 1),
+    pad(date.getDate())].join('-');
+}
+
+function uniqueId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function updatePage() {
+  const daily = activePage === 'challenge';
+  const practice = activePage === 'practice';
+  const solver = activePage === 'solve';
+  for (const button of document.querySelectorAll('.page-tab')) {
     const selected = button.dataset.page === activePage;
     button.classList.toggle('active', selected);
     button.setAttribute('aria-current', selected ? 'page' : 'false');
-  });
-  const host = activePage === 'challenge' && state.dailyChallengeDate
-    ? $('#challenge-game-host') : $('#solve-game-host');
-  host.append(document.querySelector('.game'));
-  const inChallenge = activePage === 'challenge' && Boolean(state.dailyChallengeDate);
-  $('#challenge-lobby').hidden = inChallenge;
-  $('#challenge-game-host').hidden = !inChallenge;
-  $('#difficulty').hidden = inChallenge;
-  $('#new-game').hidden = inChallenge;
-  $('#enter-puzzle').hidden = inChallenge;
-  $('#ritual-label').lastElementChild.textContent = inChallenge
-    ? translate('dailyLabel', {date: state.dailyChallengeDate})
-    : translate('ritualLabel');
-  window.location.hash = activePage === 'challenge' ? '#challenge' : '#solve';
+    $('#' + button.dataset.page + '-page').hidden = !selected;
+  }
+  const game = $('.game');
+  const host = $('#' + activePage + '-game-host');
+  if (game.parentElement !== host) host.append(game);
+  game.hidden = false;
+  game.dataset.id = state.id;
+  $('#difficulty').hidden = !practice;
+  $('#new-game').hidden = !practice;
+  $('#enter-puzzle').hidden = !solver;
+  $('#calendar-button').hidden = !daily;
+  $('#hint').hidden = solver;
+  $('.actions').classList.toggle('solver', solver);
+  $('#notes').disabled = solver || isSolved();
+  if (daily) {
+    $('#calendar-button').textContent = '▦ ' + state.dailyChallengeDate + ' · ' +
+        translate(state.difficulty);
+    $('#daily-challenge').hidden = state.dailyChallengeDate === today;
+  }
+  if (!solver) {
+    $('#difficulty').value = state.difficulty;
+    $('#' + activePage + '-technique').textContent =
+        translate(state.difficulty) + ' · ' + translate(state.difficulty + 'Technique');
+  }
+  if (location.hash !== '#' + activePage) {
+    history.replaceState(null, '', '#' + activePage);
+  }
+}
+
+function gameStatus() {
+  return isSolved() ? state.usedSolve ? 'revealed' : 'completed' : 'playing';
+}
+
+function tick() {
+  const now = performance.now();
+  if (lastTick && !isSolved()) {
+    accumulated += Math.max(0, now - lastTick);
+    state.seconds += Math.floor(accumulated / 1000);
+    accumulated %= 1000;
+  }
+  lastTick = busy || document.hidden || document.querySelector('dialog[open]') ||
+      isSolved() || !state.id ? 0 : now;
+  timerElement.textContent = formatTime(state.seconds);
+  const date = civilDate();
+  if (today === date) return;
+  today = date;
+  if (activePage === 'challenge') {
+    $('#daily-challenge').hidden = state.dailyChallengeDate === today;
+    if ($('#calendar').open) drawMonth();
+  }
+}
+
+function snapshot() {
+  return {
+    id: state.id, kind: state.kind, version: state.version,
+    dailyChallengeDate: state.dailyChallengeDate, difficulty: state.difficulty,
+    original: state.original, grid: cloneGrid(state.grid),
+    givens: state.givens, solution: state.solution, favorite: state.favorite,
+    seconds: state.seconds, notes: state.notes.map((marks) => [...marks]),
+    selected: state.selected, noteMode: state.noteMode, hintsUsed: state.hintsUsed,
+    usedSolve: state.usedSolve, customPuzzle: state.customPuzzle,
+    savedAt: Date.now(), completedAt: state.completedAt, status: gameStatus(),
+    beforeReveal: state.beforeReveal,
+  };
+}
+
+function save() {
+  if (!state.id) return Promise.resolve(true);
+  tick();
+  const game = snapshot();
+  // One write-ahead copy protects the most recent turn across an abrupt reload.
+  let journal = null;
+  try {
+    journal = JSON.stringify(game);
+    localStorage.setItem(PuzzleStore.journal, journal);
+    lastJournal = journal;
+  } catch (_) { /* IndexedDB may still be available. */ }
+  const pending = async () => {
+    try {
+      if (!store) store = await PuzzleStore.open();
+      await store.save(game);
+      if (journal && lastJournal === journal) {
+        try {
+          if (localStorage.getItem(PuzzleStore.journal) === journal) {
+            localStorage.removeItem(PuzzleStore.journal);
+          }
+        } catch (_) { /* The database transaction already committed. */ }
+      }
+      $('#save-warning').hidden = true;
+      return true;
+    } catch (_) {
+      $('#save-warning').hidden = false;
+      return false;
+    }
+  };
+  lastSaved = lastSaved.then(pending, pending);
+  return lastSaved;
+}
+
+function validated(saved) {
+  if (!saved?.id || !hasGridShape(saved.original) || !hasGridShape(saved.grid) ||
+      !hasGridShape(saved.givens) || !hasGridShape(saved.solution) ||
+      !['practice', 'challenge', 'manual', 'photo'].includes(saved.kind)) {
+    throw new Error('Invalid record');
+  }
+  const isDraft = saved.customPuzzle && ['manual', 'photo'].includes(saved.kind) &&
+      saved.givens.flat().every((d) => !d) && saved.solution.flat().every((d) => !d);
+  if ((saved.customPuzzle && !isDraft) || (!isDraft && (!valid(saved.solution) || !saved.solution.flat().every(Boolean) ||
+      !valid(saved.givens) || !matchesPuzzle(saved.givens, saved.solution) ||
+      !matchesPuzzle(saved.givens, saved.grid)))) throw new Error('Inconsistent record');
+  if (saved.kind === 'challenge' && !saved.dailyChallengeDate) throw new Error('Missing date');
+  return saved;
+}
+
+function adopt(saved, message) {
+  validated(saved);
+  const page = ['manual', 'photo'].includes(saved.kind) ? 'solve' : saved.kind;
+  activePage = page;
+  Object.assign(state, saved);
+  state.notes = Array.from({length: 81}, (_, i) => new Set(
+      Array.isArray(saved.notes?.[i]) ? saved.notes[i].filter(
+          (value) => Number.isInteger(value) && value >= 1 && value <= 9) : []));
+  state.history = [];
+  state.beforeReveal = saved.usedSolve && hasGridShape(saved.beforeReveal?.grid) &&
+      hasGridShape(saved.beforeReveal.givens) && hasGridShape(saved.beforeReveal.solution) &&
+      Array.isArray(saved.beforeReveal.notes) && saved.beforeReveal.notes.length === 81 &&
+      saved.beforeReveal.notes.every(Array.isArray) ?
+      saved.beforeReveal : null;
+  state.hintsUsed = Number.isInteger(saved.hintsUsed) ? saved.hintsUsed : 0;
+  state.seconds = Math.max(0, Math.floor(Number(saved.seconds) || 0));
+  state.favorite = saved.favorite === true;
+  state.noteMode = page !== 'solve' && saved.noteMode === true;
+  if (!Number.isInteger(state.selected) || state.selected < 0 || state.selected >= 81) {
+    state.selected = 0;
+  }
+  if (!LEVELS.includes(state.difficulty)) state.difficulty = 'medium';
+  celebrationShown = isSolved();
+  armedDigit = null;
+  accumulated = lastTick = 0;
+  updatePage();
+  const label = isSolved() ? state.usedSolve ? 'solvedUndo' : 'complete' : message;
+  setStatus(label || 'restored', {date: state.dailyChallengeDate});
+  render();
+  animateReveal();
+  tick();
+}
+
+function generated(level, day = null) {
+  const id = day ? 'daily:v1:' + day + ':' + level :
+      'practice:v1:' + uniqueId() + ':' + level;
+  const game = JSON.parse(stillPuzzle(id, level));
+  return {
+    id: game.id, version: game.version, kind: day ? 'challenge' : 'practice',
+    difficulty: level, dailyChallengeDate: day, original: cloneGrid(game.puzzle),
+    grid: cloneGrid(game.puzzle), givens: game.puzzle, solution: game.solution,
+    customPuzzle: false, usedSolve: false, completedAt: null,
+    selected: game.puzzle.flat().indexOf(0),
+  };
+}
+
+function draft(grid = null) {
+  const kind = grid ? 'photo' : 'manual';
+  return {
+    id: kind + ':' + uniqueId(), kind, version: 'input', dailyChallengeDate: null,
+    original: grid ? cloneGrid(grid) : emptyGrid(), grid: grid || emptyGrid(),
+    givens: emptyGrid(), solution: emptyGrid(), customPuzzle: true, selected: 0,
+    usedSolve: false, completedAt: null,
+  };
+}
+
+async function switchPuzzle(load, message) {
+  if (busy) return false;
+  busy = true;
+  $('.app-shell').inert = true;
+  try {
+    if (state.id && !await save()) return false;
+    const next = await load();
+    if (!next) throw new Error('Missing puzzle');
+    adopt(next, next.savedAt ? 'restored' : message);
+    await save();
+    return true;
+  } catch (_) {
+    showToast(translate('loadError'));
+    if (state.id) updatePage();
+    return false;
+  } finally {
+    busy = false;
+    $('.app-shell').inert = false;
+    tick();
+  }
+}
+
+function newGame() {
+  return switchPuzzle(() => generated($('#difficulty').value), 'fresh');
+}
+
+function enterCustomPuzzle() {
+  return switchPuzzle(() => draft(), 'manualReady');
+}
+
+function openDay(day, level) {
+  if (day > civilDate()) return;
+  return switchPuzzle(async () => await store.daily(day, level) ||
+      generated(level, day), 'dailyStatus');
+}
+
+async function navigate(page) {
+  if (busy || !PAGES.includes(page)) return;
+  if (activePage === page && state.id) {
+    if (page === 'challenge') openCalendar();
+    return;
+  }
+  if (page === 'challenge') {
+    return openDay(civilDate(), LEVELS.includes(state.difficulty) ?
+        state.difficulty : 'medium');
+  }
+  return switchPuzzle(async () => await store.last(page) ||
+      (page === 'solve' ? draft() : generated($('#difficulty').value)),
+      page === 'solve' ? 'manualReady' : 'fresh');
 }
 
 function cloneGrid(grid) { return grid.map((row) => row.slice()); }
-function cellPeers(index) {
+const peerLists = Array.from({length: 81}, (_, index) => computePeers(index));
+function cellPeers(index) { return peerLists[index]; }
+function computePeers(index) {
   const row = Math.floor(index / 9), col = index % 9;
   const peers = new Set();
   for (let i = 0; i < 9; i++) { peers.add(row * 9 + i); peers.add(i * 9 + col); }
@@ -102,10 +328,11 @@ function valid(grid) {
   }
   return true;
 }
-function solve(grid, randomize = false) {
+function solve(grid, deadline = Infinity) {
   if (!valid(grid)) return null;
   const board = cloneGrid(grid);
   function search() {
+    if (performance.now() > deadline) throw new RangeError('Search limit');
     let selected = -1, choices = null;
     for (let index = 0; index < 81; index++) {
       if (board[Math.floor(index / 9)][index % 9]) continue;
@@ -114,7 +341,6 @@ function solve(grid, randomize = false) {
       if (!choices || options.length < choices.length) { selected = index; choices = options; }
     }
     if (selected < 0) return true;
-    if (randomize) choices.sort(() => Math.random() - .5);
     const row = Math.floor(selected / 9), col = selected % 9;
     for (const value of choices) { board[row][col] = value; if (search()) return true; }
     board[row][col] = 0;
@@ -122,10 +348,11 @@ function solve(grid, randomize = false) {
   }
   return search() ? board : null;
 }
-function countSolutions(grid, limit = 2) {
+function countSolutions(grid, limit = 2, deadline = Infinity) {
   if (!valid(grid)) return 0;
   const board = cloneGrid(grid); let count = 0;
   function search() {
+    if (performance.now() > deadline) throw new RangeError('Search limit');
     if (count >= limit) return;
     let selected = -1, choices = null;
     for (let index = 0; index < 81; index++) {
@@ -139,19 +366,6 @@ function countSolutions(grid, limit = 2) {
     for (const value of choices) { board[row][col] = value; search(); board[row][col] = 0; if (count >= limit) return; }
   }
   search(); return count;
-}
-function makePuzzle(difficulty) {
-  const solution = solve(Array.from({length: 9}, () => Array(9).fill(0)), true);
-  const puzzle = cloneGrid(solution);
-  const cells = Array.from({length: 81}, (_, index) => index).sort(() => Math.random() - .5);
-  let clues = 81;
-  for (const index of cells) {
-    if (clues <= TARGET_CLUES[difficulty]) break;
-    const row = Math.floor(index / 9), col = index % 9, value = puzzle[row][col];
-    puzzle[row][col] = 0;
-    if (countSolutions(puzzle) === 1) clues--; else puzzle[row][col] = value;
-  }
-  return {puzzle, solution};
 }
 function buildBoard() {
   boardElement.replaceChildren(); numberPad.replaceChildren();
@@ -172,7 +386,7 @@ function matchesPuzzle(givens, solution) {
     !value || value === solution[r][c]));
 }
 function isSolved() {
-  return state.grid.length === 9 && state.grid.flat().every(
+  return !state.customPuzzle && state.grid.length === 9 && state.grid.flat().every(
     (value, index) => value === state.solution[Math.floor(index / 9)][index % 9]);
 }
 function render(popIndex = -1) {
@@ -188,69 +402,46 @@ function render(popIndex = -1) {
     if (index !== popIndex && button.classList.contains('entered')) button.classList.remove('entered');
     button.classList.toggle('armed-target', Boolean(armedDigit && !value && !state.givens[row][col]));
     button.setAttribute('aria-selected', String(index === state.selected));
+    const position = translate('cellPosition', {row: row + 1, column: col + 1});
+    const type = state.givens[row][col] ? 'puzzle' : value ? 'yours' : 'notes';
+    button.setAttribute('aria-label', position + (button.textContent ?
+        ' · ' + translate(type) + ' ' + button.textContent : ''));
   }
   const counts = Array(10).fill(0); state.grid.flat().forEach((value) => { if (value) counts[value]++; });
   [...numberPad.children].forEach((button, index) => {
     button.classList.toggle('complete', counts[index + 1] >= 9);
     button.classList.toggle('armed', armedDigit === index + 1);
   });
-  $('#enter-puzzle').setAttribute('aria-pressed', String(state.customPuzzle));
-  $('#hint').disabled = state.customPuzzle;
+  const solved = isSolved();
+  $('#hint').disabled = state.customPuzzle || solved;
+  $('#solve').disabled = solved;
+  $('#erase').disabled = solved;
+  $('#notes').classList.toggle('active', Boolean(state.noteMode));
+  $('#notes').disabled = solved || activePage === 'solve';
+  $('#notes').setAttribute('aria-pressed', String(Boolean(state.noteMode)));
+  $('#undo').disabled = !state.history.length && !state.beforeReveal;
+  $('#favorite').textContent = state.favorite ? '♥' : '♡';
+  $('#favorite').setAttribute('aria-pressed', String(state.favorite));
   $('#entry-help').textContent = preferences.rapidEntry
     ? (armedDigit ? translate('quickArmed', {n: armedDigit}) : translate('quickHelp'))
     : translate('selectThenNumber');
   $('#progress-label').textContent = translate('filled', {n: filled});
   $('#progress').style.width = `${filled / 81 * 100}%`;
 }
-function save() {
-  state.savedAt = Date.now();
-  const saved = {...state, theme: preferences.theme, rapidEntry: preferences.rapidEntry, notes: state.notes.map((notes) => [...notes]), history: []};
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(saved)); } catch (_) { showToast(translate('saveError')); }
-  if (!state.customPuzzle) window.SudokuCloud?.saveGame?.(saved);
-}
-function newGame() {
-  setPage('solve', {resetDaily: false});
-  const {puzzle, solution} = makePuzzle($('#difficulty').value);
-  celebrationShown = false; armedDigit = null;
-  state.customPuzzle = false;
-  state.grid = puzzle; state.givens = cloneGrid(puzzle); state.solution = solution; state.difficulty = $('#difficulty').value; state.selected = puzzle.flat().findIndex((value) => !value);
-  state.notes = Array.from({length: 81}, () => new Set()); state.history = []; state.noteMode = false; state.seconds = 0; state.startedAt = Date.now();
-  state.dailyChallengeDate = null; state.hintsUsed = 0; state.usedSolve = false;
-  $('#ritual-label').lastElementChild.textContent = translate('ritualLabel');
-  $('#notes').classList.remove('active');
-  setStatus('fresh');
-  save(); render(); animateReveal();
-  boardElement.animate([{opacity:.35,transform:'scale(.985)'},{opacity:1,transform:'scale(1)'}], {duration:520,easing:'cubic-bezier(.2,.7,.2,1)'});
-}
-function enterCustomPuzzle() {
-  setPage('solve', {resetDaily: false});
-  celebrationShown = false; armedDigit = null;
-  state.grid = Array.from({length: 9}, () => Array(9).fill(0));
-  state.givens = cloneGrid(state.grid);
-  state.solution = cloneGrid(state.grid);
-  state.notes = Array.from({length: 81}, () => new Set());
-  state.history = []; state.selected = 0; state.noteMode = false;
-  state.seconds = 0; state.startedAt = Date.now();
-  state.dailyChallengeDate = null; state.hintsUsed = 0; state.usedSolve = false;
-  state.customPuzzle = true;
-  $('#notes').classList.remove('active');
-  $('#ritual-label').lastElementChild.textContent = translate('ritualLabel');
-  setStatus('manualReady');
-  save(); render();
-  boardElement.animate([{opacity:.35,transform:'scale(.985)'},{opacity:1,transform:'scale(1)'}], {duration:380,easing:'cubic-bezier(.2,.7,.2,1)'});
-}
 function animateReveal() {
   [...boardElement.children].forEach((cell, index) => { cell.style.setProperty('--delay', `${index * 4}ms`); cell.classList.add('reveal'); });
 }
 function selectCell(index) {
+  if (busy) return;
   state.selected = index;
-  if (preferences.rapidEntry && armedDigit) {
+  if (!isSolved() && preferences.rapidEntry && armedDigit) {
     enter(armedDigit, index);
     return;
   }
   render();
 }
 function chooseNumber(value) {
+  if (busy || isSolved()) return;
   if (preferences.rapidEntry) {
     armedDigit = armedDigit === value ? null : value;
     render();
@@ -259,10 +450,13 @@ function chooseNumber(value) {
   enter(value);
 }
 function enter(value, index = state.selected) {
+  if (busy || isSolved()) return;
+  if (state.history.length >= 80) state.history.shift();
   state.selected = index;
   const row = Math.floor(index / 9), col = index % 9;
   if (state.givens[row][col]) { render(); return; }
   if (state.noteMode) {
+    if (state.grid[row][col]) { render(); return; }
     state.history.push({type: 'cell', index, value: state.grid[row][col], notes: [...state.notes[index]]});
     if (state.notes[index].has(value)) state.notes[index].delete(value); else state.notes[index].add(value);
   } else {
@@ -270,13 +464,20 @@ function enter(value, index = state.selected) {
     state.grid[row][col] = value; state.notes[index].clear();
     const button = boardElement.children[index]; button.animate([{transform:'scale(.8)',opacity:.5},{transform:'scale(1)',opacity:1}],{duration:250,easing:'cubic-bezier(.2,.9,.3,1.4)'});
     if (!valid(state.grid)) { setStatus('conflict'); button.classList.add('conflict'); }
-    else if (isSolved()) { pauseClock(); setStatus('complete'); showToast(translate('completeToast')); celebrate(); submitDailyResult(); }
+    else if (isSolved()) {
+      state.completedAt = Date.now();
+      armedDigit = null;
+      tick();
+      setStatus('complete');
+      showToast(translate('completeToast'));
+      celebrate();
+    }
     else setStatus('nextStep');
   }
   save(); render(index);
 }
 function celebrate() {
-  if (celebrationShown) return;
+  if (celebrationShown || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   celebrationShown = true;
   const layer = $('#celebration');
   const palette = THEMES.find((theme) => theme[0] === preferences.theme) || THEMES[0];
@@ -294,16 +495,26 @@ function celebrate() {
   }
 }
 function erase() {
+  if (busy || isSolved()) return;
+  armedDigit = null;
+  if (state.history.length >= 80) state.history.shift();
   const index = state.selected, row = Math.floor(index / 9), col = index % 9;
   if (state.givens[row][col]) return;
   state.history.push({type: 'cell', index, value: state.grid[row][col], notes: [...state.notes[index]]});
   state.grid[row][col] = 0; state.notes[index].clear(); save(); render();
 }
 function undo() {
-  const previous = state.history.pop(); if (!previous) return;
+  if (busy) return;
+  const previous = state.beforeReveal || state.history.pop();
+  if (!previous) return;
+  state.beforeReveal = null;
+  state.usedSolve = false;
+  state.completedAt = null;
+  celebrationShown = false;
   if (previous.type === 'board') {
     state.grid = cloneGrid(previous.grid);
-    state.notes = previous.notes.map((items) => items.slice());
+    state.notes = previous.notes.map((items) => new Set(items));
+    state.noteMode = Boolean(previous.noteMode);
     if (previous.givens) state.givens = cloneGrid(previous.givens);
     if (previous.solution) state.solution = cloneGrid(previous.solution);
     if (typeof previous.customPuzzle === 'boolean') state.customPuzzle = previous.customPuzzle;
@@ -313,52 +524,52 @@ function undo() {
     state.notes[previous.index] = new Set(previous.notes);
     state.selected = previous.index;
   }
-  if (!isSolved()) state.startedAt = Date.now() - state.seconds * 1000;
+  tick();
   setStatus('undone');
   save(); render();
 }
-function pauseClock() {
-  state.seconds = Math.max(0, Math.floor((Date.now() - state.startedAt) / 1000));
-  state.startedAt = Date.now() - state.seconds * 1000;
-  timerElement.textContent = `${String(Math.floor(state.seconds / 60)).padStart(2,'0')}:${String(state.seconds % 60).padStart(2,'0')}`;
-}
-async function solvePuzzle() {
+function solvePuzzle() {
+  if (busy) return;
   let customSolution = null;
   let customClues = null;
   if (state.customPuzzle) {
     const puzzle = cloneGrid(state.grid);
     if (!puzzle.flat().some(Boolean)) { setStatus('manualEmpty'); return; }
     if (!valid(puzzle)) { setStatus('manualConflict'); return; }
-    const solutionCount = countSolutions(puzzle);
-    if (!solutionCount) { setStatus('manualNoSolution'); return; }
-    if (solutionCount > 1) { setStatus('manualMultiple'); return; }
-    customSolution = solve(puzzle);
+    const deadline = performance.now() + 1500;
+    try {
+      const solutionCount = countSolutions(puzzle, 2, deadline);
+      if (!solutionCount) { setStatus('manualNoSolution'); return; }
+      if (solutionCount > 1) { setStatus('manualMultiple'); return; }
+      customSolution = solve(puzzle, deadline);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      setStatus('slow');
+      return;
+    }
     customClues = puzzle;
   } else if (isSolved()) {
     setStatus('alreadySolved'); return;
   }
-  if (state.dailyChallengeDate && !state.usedSolve) {
-    try { await window.SudokuCloud?.recordDailyReveal(state.dailyChallengeDate); }
-    catch (error) { setStatus('solutionRevealError', {error: error.message}); }
-  }
-  state.history.push({
+  state.beforeReveal = {
+    noteMode: state.noteMode,
     type: 'board',
     grid: cloneGrid(state.grid),
     notes: state.notes.map((items) => [...items]),
     givens: cloneGrid(state.givens),
     solution: cloneGrid(state.solution),
     customPuzzle: state.customPuzzle,
-  });
+  };
   if (customSolution && customClues) {
     state.solution = customSolution;
     state.givens = customClues;
     state.customPuzzle = false;
   }
-  pauseClock();
+  tick();
   state.grid = cloneGrid(state.solution);
   state.notes = Array.from({length: 81}, () => new Set());
   state.noteMode = false; armedDigit = null;
-  if (state.dailyChallengeDate) state.usedSolve = true;
+  state.usedSolve = true;
   $('#notes').classList.remove('active');
   setStatus('solvedUndo');
   save(); render();
@@ -370,97 +581,84 @@ async function solvePuzzle() {
   });
   showToast(translate('revealToast'));
 }
-async function hint() {
-  if (state.grid[Math.floor(state.selected / 9)][state.selected % 9]) {
-    const index = state.grid.flat().findIndex((value) => !value);
-    if (index >= 0) state.selected = index;
-  }
-  const index = state.selected, row = Math.floor(index / 9), col = index % 9;
-  if (!state.grid[row][col]) {
-    if (state.dailyChallengeDate) {
-      try {
-        const result = await window.SudokuCloud.recordDailyHint(state.dailyChallengeDate);
-        state.hintsUsed = result.hintsUsed;
-      } catch (error) {
-        setStatus('hintConnect', {error: error.message});
-        return;
-      }
-    }
-    enter(state.solution[row][col], index);
-  }
-  setStatus('nudge');
+function hint() {
+  if (busy || state.customPuzzle || isSolved()) return;
+  const wrong = (index) => state.grid[Math.floor(index / 9)][index % 9] !==
+      state.solution[Math.floor(index / 9)][index % 9];
+  const index = wrong(state.selected) ? state.selected :
+      state.grid.flat().findIndex((_, i) => wrong(i));
+  if (index < 0) return;
+  state.noteMode = false;
+  armedDigit = null;
+  state.hintsUsed++;
+  enter(state.solution[Math.floor(index / 9)][index % 9], index);
+  if (!isSolved()) setStatus('hintUsed', {n: state.hintsUsed});
   boardElement.children[index].classList.add('hint');
 }
-async function startDailyChallenge(challenge) {
-  const solution = solve(challenge.puzzle);
-  if (!solution) { setStatus('dailyLoadError'); return; }
-  celebrationShown = false; armedDigit = null;
-  state.customPuzzle = false;
-  state.grid = cloneGrid(challenge.puzzle);
-  state.givens = cloneGrid(challenge.puzzle);
-  state.solution = solution;
-  state.selected = challenge.puzzle.flat().findIndex((value) => !value);
-  state.notes = Array.from({length: 81}, () => new Set());
-  state.history = []; state.noteMode = false; state.seconds = 0;
-  state.startedAt = Date.now(); state.dailyChallengeDate = challenge.date;
-  state.hintsUsed = 0; state.usedSolve = false;
-  $('#difficulty').value = challenge.difficulty || 'medium';
-  $('#ritual-label').lastElementChild.textContent = translate('dailyLabel', {date: challenge.date});
-  $('#notes').classList.remove('active');
-  setStatus('dailyStatus');
-  setPage('challenge', {resetDaily: false});
-  save(); render(); animateReveal();
-}
-async function submitDailyResult() {
-  if (!state.dailyChallengeDate || state.usedSolve || !window.SudokuCloud?.signedIn()) return;
-  try {
-    const result = await window.SudokuCloud.submitDaily({
-      date: state.dailyChallengeDate,
-      grid: state.grid,
-      elapsedSeconds: state.seconds,
-      hintsUsed: state.hintsUsed,
-      usedSolve: state.usedSolve,
-    });
-    if (result.improved) {
-      setStatus('rankedSaved', {time: `${Math.floor(result.score / 60).toString().padStart(2, '0')}:${(result.score % 60).toString().padStart(2, '0')}`});
-    } else setStatus('fasterAlready');
-  } catch (error) {
-    setStatus('rankingSaveError', {error: error.message});
-  }
-}
+
 function showToast(message) {
   const toast = $('#toast'); toast.textContent = message; toast.classList.add('show'); clearTimeout(toastTimeout);
   toastTimeout = setTimeout(() => toast.classList.remove('show'), 2400);
 }
-function load() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    const customDraft = saved?.customPuzzle === true &&
-      hasGridShape(saved.grid) && hasGridShape(saved.givens) &&
-      hasGridShape(saved.solution) && saved.solution.flat().every((value) => value === 0) &&
-      saved.givens.flat().every((value) => value === 0);
-    const generatedGame = saved && hasGridShape(saved.grid) && hasGridShape(saved.givens) &&
-      hasGridShape(saved.solution) && saved.solution.flat().every(Boolean) &&
-      valid(saved.solution) && valid(saved.givens) && matchesPuzzle(saved.givens, saved.solution);
-    if (customDraft || generatedGame) {
-      Object.assign(state, saved); state.notes = Array.from({length: 81}, (_, index) =>
-        new Set(Array.isArray(saved.notes?.[index]) ? saved.notes[index].filter((value) => Number.isInteger(value) && value >= 1 && value <= 9) : []));
-      state.history = [];
-      if (!Number.isInteger(state.selected) || state.selected < 0 || state.selected >= 81) state.selected = 0;
-      if (!['easy','medium','hard','expert'].includes(state.difficulty)) state.difficulty = 'medium';
-      $('#difficulty').value = state.difficulty;
-      state.seconds = Math.max(0, Number(state.seconds) || 0);
-      state.startedAt = Date.now() - state.seconds * 1000;
-      return;
-    }
-  } catch (_) { /* Start a clean game when stored data is incomplete. */ }
-  newGame();
+function loadLegacy() {
+  const old = JSON.parse(localStorage.getItem(STORAGE_KEY));
+  if (!old || !hasGridShape(old.grid)) return null;
+  const kind = old.customPuzzle ? 'manual' : 'practice';
+  // Legacy server challenges do not own a slot in the new V1 calendar.
+  return validated({...old, kind, id: 'legacy:' + Number(old.savedAt || 0),
+    version: 'legacy', dailyChallengeDate: null,
+    original: cloneGrid(old.customPuzzle ? old.grid : old.givens),
+    customPuzzle: Boolean(old.customPuzzle), usedSolve: Boolean(old.usedSolve)});
 }
+
+async function start() {
+  $('.app-shell').inert = true;
+  $('.game').hidden = true;
+  buildBoard();
+  try {
+    const saved = JSON.parse(localStorage.getItem(PREFERENCES_KEY) || '{}');
+    if (THEMES.some((theme) => theme[0] === saved.theme)) preferences.theme = saved.theme;
+    preferences.rapidEntry = saved.rapidEntry !== false;
+  } catch (_) { /* Preferences do not control whether a puzzle can be opened. */ }
+  pendingTheme = preferences.theme;
+  buildThemePicker();
+  applyTheme(preferences.theme);
+  const wanted = location.hash.slice(1);
+  let active = null;
+  try {
+    store = await PuzzleStore.open();
+    try {
+      const row = JSON.parse(localStorage.getItem(PuzzleStore.journal));
+      if (row) {
+        const existing = await store.get('games', row.id);
+        if (!existing || row.savedAt >= existing.savedAt) await store.save(validated(row));
+        localStorage.removeItem(PuzzleStore.journal);
+      }
+    } catch (_) { /* Ignore an incomplete journal, not committed saves. */ }
+    active = await store.active();
+    if (!active) active = loadLegacy();
+    if (active) adopt(active, 'restored');
+  } catch (_) {
+    showToast(translate('loadError'));
+    active = null;
+  }
+  busy = false;
+  $('.app-shell').inert = false;
+  if (active) {
+    await save();
+    if (wanted !== activePage && PAGES.includes(wanted)) await navigate(wanted);
+  } else if (store && PAGES.includes(wanted)) {
+    await navigate(wanted);
+  }
+  if (!state.id) await newGame();
+  tick();
+}
+
 document.querySelectorAll('.page-tab').forEach((button) => {
-  button.addEventListener('click', () => setPage(button.dataset.page));
+  button.addEventListener('click', () => navigate(button.dataset.page));
 });
 window.addEventListener('hashchange', () => {
-  setPage(location.hash === '#challenge' ? 'challenge' : 'solve');
+  if (location.hash.slice(1) !== activePage) navigate(location.hash.slice(1));
 });
 $('#new-game').addEventListener('click', newGame);
 $('#enter-puzzle').addEventListener('click', enterCustomPuzzle);
@@ -468,7 +666,19 @@ $('#undo').addEventListener('click', undo);
 $('#erase').addEventListener('click', erase);
 $('#hint').addEventListener('click', hint);
 $('#solve').addEventListener('click', solvePuzzle);
-$('#notes').addEventListener('click', () => { state.noteMode = !state.noteMode; $('#notes').classList.toggle('active', state.noteMode); setStatus(state.noteMode ? 'notesOn' : 'notesOff'); });
+$('#retry-save').addEventListener('click', save);
+$('#favorite').addEventListener('click', () => {
+  state.favorite = !state.favorite;
+  render();
+  save();
+});
+$('#notes').addEventListener('click', () => {
+  state.noteMode = !state.noteMode;
+  setStatus(state.noteMode ? 'notesOn' : 'notesOff');
+  render();
+  save();
+});
+
 function applyTheme(themeId) {
   const theme = THEMES.find((item) => item[0] === themeId) || THEMES[0];
   const vars = ['--bg','--panel','--panel2','--line','--text','--muted','--accent','--accent-ink','--given','--entry','--selected','--related','--same','--error','--error-bg'];
@@ -528,21 +738,35 @@ function openSettings() {
   pendingTheme = preferences.theme;
   $('#rapid-entry').checked = preferences.rapidEntry;
   applyTheme(pendingTheme); updateThemeSelection();
+  $('#settings-dialog').returnValue = 'cancel';
   $('#settings-dialog').showModal();
+  tick();
 }
 $('#settings-button').addEventListener('click', openSettings);
-$('#settings-dialog').addEventListener('close', () => {
-  if ($('#settings-dialog').returnValue === 'confirm') {
-    preferences.theme = pendingTheme;
-    preferences.rapidEntry = $('#rapid-entry').checked;
-    armedDigit = null; savePreferences(); render();
-    setStatus('settingsSaved');
-  } else {
-    pendingTheme = originalTheme;
-    applyTheme(originalTheme); render();
+function discardPreview() {
+  pendingTheme = originalTheme;
+  applyTheme(originalTheme);
+  render();
+}
+$('#settings-form').addEventListener('submit', (event) => {
+  // Commit synchronously before the modal closes. A deferred close event
+  // could run after the next preview has already opened.
+  if (event.submitter?.value !== 'confirm') {
+    discardPreview();
+    return;
   }
+  preferences.theme = pendingTheme;
+  preferences.rapidEntry = $('#rapid-entry').checked;
+  armedDigit = null;
+  savePreferences();
+  render();
+  setStatus('settingsSaved');
 });
+$('#settings-dialog').addEventListener('cancel', discardPreview);
+$('#settings-dialog').addEventListener('close', tick);
 window.addEventListener('keydown', (event) => {
+  if (busy || !state.id || document.querySelector('dialog[open]')) return;
+  if ((event.ctrlKey || event.metaKey || event.altKey) && event.key.toLowerCase() !== 'z') return;
   if (event.target instanceof HTMLElement &&
       (event.target.closest('dialog') ||
        ['INPUT', 'SELECT', 'TEXTAREA'].includes(event.target.tagName))) return;
@@ -553,58 +777,44 @@ window.addEventListener('keydown', (event) => {
   else if (event.key === 'ArrowRight') { event.preventDefault(); state.selected = row * 9 + (col + 1) % 9; render(); }
   else if (/^[1-9]$/.test(event.key)) enter(Number(event.key));
   else if (event.key === 'Escape') { armedDigit = null; render(); }
-  else if (event.key === '0' || event.key === 'Backspace' || event.key === 'Delete') erase();
-  else if (event.key.toLowerCase() === 'n') { state.noteMode = !state.noteMode; $('#notes').classList.toggle('active', state.noteMode); }
+  else if (event.key === '0' || event.key === 'Backspace' || event.key === 'Delete') { event.preventDefault(); erase(); }
+  else if (event.key.toLowerCase() === 'n') $('#notes').click();
   else if (event.key.toLowerCase() === 's') solvePuzzle();
   else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') undo();
 });
-timerHandle = setInterval(() => { if (!isSolved()) state.seconds = Math.max(0, Math.floor((Date.now() - state.startedAt) / 1000)); timerElement.textContent = `${String(Math.floor(state.seconds / 60)).padStart(2,'0')}:${String(state.seconds % 60).padStart(2,'0')}`; save(); }, 1000);
-window.addEventListener('sudoku:daily-start', (event) => startDailyChallenge(event.detail));
+setInterval(() => {
+  const previous = state.seconds;
+  tick();
+  if (!busy && previous !== state.seconds && state.seconds % 5 === 0) save();
+}, 1000);
+window.addEventListener('pagehide', () => {
+  if (!busy) save();
+  lastTick = 0;
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && !busy) save();
+  tick();
+});
+window.addEventListener('pageshow', tick);
 window.addEventListener('sudoku:language-change', () => {
+  if (!state.id) return;
   buildBoard();
+  updatePage();
   render();
-  $('#entry-help').textContent = preferences.rapidEntry
-    ? (armedDigit ? translate('quickArmed', {n: armedDigit}) : translate('quickHelp'))
-    : translate('selectThenNumber');
-  if (state.dailyChallengeDate) {
-    $('#ritual-label').lastElementChild.textContent = translate('dailyLabel', {date: state.dailyChallengeDate});
-  }
-  setStatus(statusMessage[0], statusMessage[1]);
+  setStatus(...statusMessage);
+  $('#offline-status').textContent = translate($('#offline-status').dataset.i18n);
 });
-window.addEventListener('sudoku:cloud-game', (event) => {
-  const saved = event.detail;
-  if (!saved) return;
-  if (state.customPuzzle) return;
-  if ((saved.savedAt || 0) < state.savedAt) { window.SudokuCloud?.saveGame({...state, theme: preferences.theme, rapidEntry: preferences.rapidEntry, notes: state.notes.map((items) => [...items]), history: []}); return; }
-  if (!hasGridShape(saved.grid) || !hasGridShape(saved.givens) ||
-      !hasGridShape(saved.solution) || !valid(saved.givens) || !valid(saved.solution) ||
-      !matchesPuzzle(saved.givens, saved.solution)) return;
-  state.grid = cloneGrid(saved.grid); state.givens = cloneGrid(saved.givens); state.solution = cloneGrid(saved.solution);
-  state.selected = Number.isInteger(saved.selected) && saved.selected >= 0 && saved.selected < 81 ? saved.selected : 0;
-  state.notes = Array.from({length: 81}, (_, index) => new Set(Array.isArray(saved.notes?.[index]) ? saved.notes[index] : []));
-  state.seconds = Math.max(0, Number(saved.seconds) || 0); state.startedAt = Date.now() - state.seconds * 1000;
-  state.dailyChallengeDate = saved.dailyDate || saved.dailyChallengeDate || null; state.hintsUsed = Math.max(0, Number(saved.hintsUsed) || 0);
-  state.usedSolve = Boolean(saved.usedSolve); state.savedAt = saved.savedAt || 0;
-  if (THEMES.some((theme) => theme[0] === saved.theme)) { preferences.theme = saved.theme; applyTheme(saved.theme); savePreferences(); }
-  preferences.rapidEntry = saved.rapidEntry !== false;
-  state.difficulty = saved.difficulty || 'medium'; $('#difficulty').value = state.difficulty;
-  if (state.dailyChallengeDate) setPage('challenge', {resetDaily: false});
-  else setPage('solve', {resetDaily: false});
-  setStatus('cloudReady'); render();
-});
-window.addEventListener('sudoku:cloud-empty', () => save());
-buildBoard();
-buildThemePicker();
-try { preferences = {...preferences, ...JSON.parse(localStorage.getItem(PREFERENCES_KEY) || '{}')}; } catch (_) { /* Use the defaults. */ }
-if (!THEMES.some((theme) => theme[0] === preferences.theme)) preferences.theme = THEMES[0][0];
-preferences.rapidEntry = preferences.rapidEntry !== false;
-pendingTheme = preferences.theme;
-applyTheme(preferences.theme); $('#rapid-entry').checked = preferences.rapidEntry;
-load();
-setStatus(state.customPuzzle ? 'manualReady' : state.dailyChallengeDate ? 'dailyStatus' : 'fresh');
-render(); animateReveal();
-setPage(state.dailyChallengeDate ? 'challenge' : 'solve', {resetDaily: false});
-
+window.addEventListener('DOMContentLoaded', start);
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+  window.addEventListener('load', async () => {
+    const status = $('#offline-status');
+    try {
+      await navigator.serviceWorker.register('./sw.js', {updateViaCache: 'none'});
+      await navigator.serviceWorker.ready;
+      status.dataset.i18n = 'offlineReady';
+    } catch (_) {
+      status.dataset.i18n = 'offlineFailed';
+    }
+    status.textContent = translate(status.dataset.i18n);
+  });
 }

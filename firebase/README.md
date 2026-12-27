@@ -1,3 +1,5 @@
+> **Archived prototype only.** Offline Still Sudoku 1.0 does not use these services. Do not deploy them as part of the offline build. The old web clients were moved to `firebase/legacy-web/`; the historical instructions below refer to the former paths.
+
 # Still Sudoku Cloud
 
 This is the shared Firebase backend used by the static web, Flutter, and

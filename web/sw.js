@@ -1,32 +1,32 @@
 'use strict';
 
-const CACHE_NAME = 'still-sudoku-v7';
-const APP_SHELL = ['./', './index.html', './styles.css', './app.js', './i18n.js', './cloud.js', './firebase-config.js', './manifest.webmanifest', './favicon.svg'];
+const CACHE = 'still-sudoku-offline-v1.0.0-1';
+const SHELL = ['./', './index.html', './manifest.webmanifest', './favicon.svg',
+  './styles.css', './i18n.js', './generator.js', './app.js', './storage.js',
+  './library.js'];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)));
-  self.skipWaiting();
+  // A broken deploy never replaces a complete local shell.
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(
+      SHELL.map((path) => new Request(path, {cache: 'reload'})))));
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(caches.keys().then((keys) => Promise.all(
-      keys.filter((key) => key.startsWith('still-sudoku-') && key !== CACHE_NAME)
-          .map((key) => caches.delete(key)))));
-  self.clients.claim();
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((key) =>
+      key.startsWith('still-sudoku-') && key !== CACHE).map((key) => caches.delete(key)));
+    await self.clients.claim();
+  })());
 });
 
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET') return;
-  const requestUrl = new URL(event.request.url);
-  if (requestUrl.origin !== self.location.origin) return;
-  event.respondWith(caches.match(event.request).then((cached) => {
-    if (cached) return cached;
-    return fetch(event.request).then((response) => {
-      if (response.ok) {
-        const copy = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-      }
-      return response;
-    });
-  }));
+  const request = event.request;
+  if (request.method !== 'GET' || !request.url.startsWith(self.registration.scope)) return;
+  const key = request.mode === 'navigate' && new URL(request.url).pathname ===
+      new URL(self.registration.scope).pathname ? './index.html' : request;
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    return await cache.match(key, {ignoreSearch: true}) || fetch(request);
+  })());
 });

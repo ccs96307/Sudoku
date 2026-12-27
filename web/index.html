@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101918">
   <meta name="description" content="A quiet, beautifully crafted Sudoku for a clearer mind.">
-  <title>Sudoku — A little clarity</title>
+  <title>Still Sudoku</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
@@ -14,41 +14,50 @@
   <div class="ambient ambient-one"></div><div class="ambient ambient-two"></div>
   <main class="app-shell">
     <header class="masthead">
-      <a class="brand" href="#" aria-label="Sudoku home" data-i18n-aria-label="home"><span class="brand-mark">✳</span> STILL / 09</a>
-      <div class="cloud-actions">
-        <button class="cloud-button" id="account-button" data-i18n="signIn">Sign in</button>
+      <a class="brand" href="#practice" aria-label="Sudoku home" data-i18n-aria-label="home"><span class="brand-mark">✳</span> STILL SUDOKU</a>
+      <div class="utilities">
+        <button class="new-game" id="library-button" data-i18n="library">My puzzles</button>
         <button class="icon-button" id="language-button" aria-label="Switch language" data-i18n-aria-label="switchLanguage" title="中文 / English">中</button>
         <button class="icon-button" id="settings-button" aria-label="Open settings" data-i18n-aria-label="openSettings" title="Settings">⚙</button>
       </div>
     </header>
-    <nav class="page-tabs" aria-label="Main navigation">
-      <button class="page-tab active" data-page="solve" data-i18n="solveMode">Solve</button>
-      <button class="page-tab" data-page="challenge" data-i18n="challengeMode">Challenge</button>
+    <nav class="page-tabs" aria-label="Main navigation" data-i18n-aria="navigation">
+      <button class="page-tab" data-page="challenge" data-i18n="challengeMode">Daily</button>
+      <button class="page-tab" data-page="practice" data-i18n="practice">Practice</button>
+      <button class="page-tab" data-page="solve" data-i18n="solveMode">Solver</button>
     </nav>
-    <section class="page-view" id="solve-page">
-    <section class="intro">
-      <p class="eyebrow" id="ritual-label"><span class="live-dot"></span> <span data-i18n="ritual">DAILY RITUAL · NO RUSH</span></p>
-      <h1 data-i18n="solveTitle">A little<br><em>clarity.</em></h1>
-      <p class="lede" data-i18n="solveDescription">One quiet square at a time.</p>
+    <div id="save-warning" role="alert" hidden>
+      <span data-i18n="saveError"></span>
+      <button id="retry-save" data-i18n="retry"></button>
+    </div>
+    <section class="page-view" id="practice-page" hidden>
+      <section class="intro">
+        <p class="eyebrow"><span class="live-dot"></span> <span data-i18n="practice"></span></p>
+        <h1 data-i18n="practiceTitle"></h1>
+        <p class="lede" data-i18n="practiceDescription"></p>
+        <p class="technique" id="practice-technique"></p>
+      </section>
+      <div class="game-host" id="practice-game-host"></div>
     </section>
-    <div id="solve-game-host" class="game-host"></div>
+    <section class="page-view" id="solve-page" hidden>
+      <section class="intro">
+        <p class="eyebrow"><span class="live-dot"></span> <span data-i18n="solveMode"></span></p>
+        <h1 data-i18n="solveTitle"></h1>
+        <p class="lede" data-i18n="solveDescription"></p>
+      </section>
+      <div class="game-host" id="solve-game-host"></div>
     </section>
     <section class="page-view challenge-page" id="challenge-page" hidden>
-      <div id="challenge-lobby">
-      <section class="intro challenge-intro">
-        <p class="eyebrow"><span class="live-dot"></span> <span data-i18n="dailyChallenge">DAILY CHALLENGE</span></p>
-        <h1 data-i18n="challengeTitle">A shared<br><em>moment.</em></h1>
-        <p class="lede" data-i18n="challengeDescription">One puzzle for everyone. Solve it, then see where you rank.</p>
-        <div class="challenge-actions">
-          <button class="new-game" id="daily-challenge" data-i18n="startChallenge">Start today’s challenge <span>↗</span></button>
-          <button class="cloud-button" id="leaderboard-button" data-i18n="leaderboard">Leaderboard</button>
-        </div>
-        <p class="cloud-note" id="challenge-account-note" data-i18n="challengeLoginNote">Sign in to submit a ranked time. You can preview the challenge as a guest.</p>
+      <section class="intro">
+        <p class="eyebrow"><span class="live-dot"></span> <span data-i18n="dailyChallenge"></span></p>
+        <h1 data-i18n="challengeTitle"></h1>
+        <p class="lede" data-i18n="challengeDescription"></p>
+        <p class="technique" id="challenge-technique"></p>
+        <button class="new-game" id="daily-challenge" data-i18n="startChallenge"></button>
       </section>
-      </div>
-      <div id="challenge-game-host"></div>
+      <div class="game-host" id="challenge-game-host"></div>
     </section>
-    <section class="game" aria-label="Sudoku game">
+    <section class="game" aria-label="Sudoku game" hidden>
       <div class="game-bar">
         <label class="visually-hidden" for="difficulty" data-i18n="difficulty">Difficulty</label>
         <select id="difficulty" aria-label="Puzzle difficulty" data-i18n-aria="difficulty">
@@ -56,7 +65,9 @@
           <option value="hard" data-i18n="hard">Hard</option><option value="expert" data-i18n="expert">Expert</option>
         </select>
         <button class="new-game" id="new-game"><span data-i18n="newPuzzle">New puzzle</span> <span>↗</span></button>
-        <button class="cloud-button entry-mode" id="enter-puzzle" data-i18n="enterPuzzle" data-i18n-title="enterPuzzleTitle" title="Enter your own puzzle">Enter puzzle</button>
+        <button class="new-game" id="enter-puzzle" data-i18n="enterPuzzle" hidden></button>
+        <button class="new-game" id="calendar-button" hidden></button>
+        <button class="icon-button heart" id="favorite" data-i18n-aria="favorite" aria-pressed="false">♡</button>
         <div class="timer" id="timer" aria-label="Elapsed time" data-i18n-aria="timer">00:00</div>
       </div>
       <div class="board-legend" aria-label="Number colors" data-i18n-aria="numberColors"><span><i class="legend-given">8</i> <span data-i18n="puzzle">PUZZLE</span></span><span><i class="legend-entry">8</i> <span data-i18n="yours">YOURS</span></span></div>
@@ -72,9 +83,9 @@
         <button id="solve" title="Reveal the complete solution" data-i18n-title="revealTitle">✓ <span data-i18n="solve">Solve</span></button>
       </div>
       <div class="progress-row"><span id="progress-label">0 / 81 filled</span><div class="progress-track"><span id="progress"></span></div></div>
-      <p class="cloud-status" id="cloud-status">Playing as guest</p>
+
     </section>
-    <footer><span data-i18n="footerMotto">MADE FOR A MOMENT OF CALM</span><span data-i18n="footerKeys">ARROWS · 1–9 FILL · N NOTES · S SOLVES</span></footer>
+    <footer><span id="offline-status" data-i18n="footerMotto"></span><span data-i18n="footerKeys">ARROWS · 1–9 FILL · N NOTES · S SOLVES</span></footer>
   </main>
   <dialog class="settings-dialog" id="settings-dialog" aria-labelledby="settings-title">
     <form id="settings-form" method="dialog">
@@ -97,36 +108,52 @@
       <div class="settings-buttons"><button class="settings-cancel" value="cancel" data-i18n="cancel">Cancel</button><button class="new-game settings-done" value="confirm"><span data-i18n="confirm">Confirm</span> <span>✓</span></button></div>
     </form>
   </dialog>
-  <dialog class="cloud-dialog" id="account-dialog" aria-labelledby="account-title">
-    <form id="account-form">
-      <div class="settings-heading"><p class="eyebrow" data-i18n="accountEyebrow">YOUR SUDOKU JOURNEY</p><button class="dialog-close" type="button" onclick="document.querySelector('#account-dialog').close()" aria-label="Close account" data-i18n-aria-label="closeAccount">×</button></div>
-      <h2 id="account-title" data-i18n="welcome">Welcome back</h2>
-      <p id="account-status" class="cloud-note" role="status" aria-live="polite"></p>
-      <div id="account-login-fields">
-        <button class="google-button" type="button" id="google-signin" data-i18n="google">Continue with Google</button>
-        <div class="or-divider"><span data-i18n="orEmail">or email</span></div>
-        <label class="cloud-label" for="account-display-name" id="display-name-field" hidden><span data-i18n="displayName">Display name</span><input id="account-display-name" autocomplete="nickname" minlength="3" maxlength="24"></label>
-        <label class="cloud-label" for="account-email"><span data-i18n="email">Email</span><input id="account-email" type="email" autocomplete="email" required></label>
-        <label class="cloud-label" for="account-password"><span data-i18n="password">Password</span><input id="account-password" type="password" autocomplete="current-password" minlength="6" required></label>
-        <button class="new-game cloud-submit" id="account-submit" type="submit" data-i18n="signIn">Sign in</button>
-        <button class="cloud-link" id="account-mode-toggle" type="button" data-i18n="createAccount">Create an account</button>
-      </div>
-      <button class="cloud-link signout-link" id="account-signout" type="button" hidden data-i18n="signOut">Sign out</button>
-      <p class="cloud-footnote" data-i18n="cloudFootnote">Your puzzles and rankings sync across devices. Guest games stay on this device.</p>
-    </form>
+  <dialog class="local-dialog" id="calendar" aria-labelledby="calendar-title">
+    <div class="dialog-bar">
+      <h2 id="calendar-title" data-i18n="calendar"></h2>
+      <button class="dialog-close" data-close data-i18n-aria="close">×</button>
+    </div>
+    <div class="dialog-bar">
+      <select id="daily-level" data-i18n-aria="difficulty">
+        <option value="easy" data-i18n="easy"></option>
+        <option value="medium" data-i18n="medium"></option>
+        <option value="hard" data-i18n="hard"></option>
+        <option value="expert" data-i18n="expert"></option>
+      </select>
+      <button id="today" class="new-game" data-i18n="today"></button>
+    </div>
+    <div class="dialog-bar">
+      <button id="previous-month" class="icon-button" data-i18n-aria="previousMonth">‹</button>
+      <strong id="month-title" aria-live="polite"></strong>
+      <button id="next-month" class="icon-button" data-i18n-aria="nextMonth">›</button>
+    </div>
+    <div class="days" id="days"></div>
+    <p class="legend" data-i18n="calendarLegend"></p>
   </dialog>
-  <dialog class="cloud-dialog leaderboard-dialog" id="leaderboard-dialog" aria-labelledby="leaderboard-title">
-    <div class="settings-heading"><p class="eyebrow" data-i18n="leaderboardEyebrow">TODAY’S CHALLENGE</p><button class="dialog-close" type="button" onclick="document.querySelector('#leaderboard-dialog').close()" aria-label="Close leaderboard" data-i18n-aria-label="closeLeaderboard">×</button></div>
-    <h2 id="leaderboard-title" data-i18n="leaderboardTitle">Daily leaderboard</h2>
-    <p id="leaderboard-note" class="cloud-note" data-i18n="leaderboardSignIn">Sign in to see today’s fastest solves.</p>
-    <ol id="leaderboard-list" class="leaderboard-list"></ol>
-    <p class="cloud-footnote" data-i18n="leaderboardFootnote">Times include a two-minute penalty for each hint. Revealed solutions are not ranked.</p>
+  <dialog class="local-dialog" id="library" aria-labelledby="library-title">
+    <div class="dialog-bar">
+      <h2 id="library-title" data-i18n="library"></h2>
+      <button class="dialog-close" data-close data-i18n-aria="close">×</button>
+    </div>
+    <div id="filters" class="filters">
+      <button data-filter="recent" data-i18n="recent"></button>
+      <button data-filter="playing" data-i18n="playing"></button>
+      <button data-filter="completed" data-i18n="completed"></button>
+      <button data-filter="favorite" data-i18n="favorites"></button>
+    </div>
+    <div id="puzzles"></div>
+    <div class="dialog-bar" id="paging">
+      <button id="previous-page" class="icon-button" data-i18n-aria="previousPage">‹</button>
+      <span id="page-number"></span>
+      <button id="next-page" class="icon-button" data-i18n-aria="nextPage">›</button>
+    </div>
   </dialog>
   <div class="toast" id="toast" role="status"></div>
   <div class="celebration" id="celebration" aria-hidden="true"></div>
-  <script src="firebase-config.js"></script>
+  <script src="generator.js"></script>
+  <script src="storage.js"></script>
   <script src="i18n.js"></script>
   <script src="app.js"></script>
-  <script type="module" src="cloud.js"></script>
+  <script src="library.js"></script>
 </body>
 </html>
