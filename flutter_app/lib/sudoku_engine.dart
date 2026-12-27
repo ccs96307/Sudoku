@@ -1,13 +1,7 @@
 import 'dart:math';
 
-typedef SudokuGrid = List<List<int>>;
-
-class GeneratedPuzzle {
-  const GeneratedPuzzle({required this.puzzle, required this.solution});
-
-  final SudokuGrid puzzle;
-  final SudokuGrid solution;
-}
+import 'generator/generator.dart';
+export 'generator/generator.dart';
 
 SudokuGrid copyGrid(SudokuGrid grid) =>
     grid.map((row) => List<int>.of(row)).toList();
@@ -146,39 +140,6 @@ int countSolutions(SudokuGrid grid, {int limit = 2}) {
 
   search();
   return count;
-}
-
-GeneratedPuzzle generatePuzzle(String difficulty) {
-  const targetClues = <String, int>{
-    'easy': 40,
-    'medium': 34,
-    'hard': 29,
-    'expert': 25,
-  };
-  final target = targetClues[difficulty];
-  if (target == null) throw ArgumentError.value(difficulty, 'difficulty');
-
-  final solution = solveSudoku(
-    List.generate(9, (_) => List.filled(9, 0)),
-    randomize: true,
-  );
-  if (solution == null) throw StateError('Unable to build a solved grid.');
-  final puzzle = copyGrid(solution);
-  final cells = List<int>.generate(81, (index) => index)..shuffle();
-  var clues = 81;
-  for (final cell in cells) {
-    if (clues <= target) break;
-    final row = cell ~/ 9;
-    final column = cell % 9;
-    final value = puzzle[row][column];
-    puzzle[row][column] = 0;
-    if (countSolutions(puzzle) == 1) {
-      clues--;
-    } else {
-      puzzle[row][column] = value;
-    }
-  }
-  return GeneratedPuzzle(puzzle: puzzle, solution: solution);
 }
 
 GeneratedPuzzle generatePuzzleForIsolate(String difficulty) =>
