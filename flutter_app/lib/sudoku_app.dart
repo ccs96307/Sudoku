@@ -396,14 +396,19 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
         constraints: const BoxConstraints(maxWidth: 540),
         builder: (context) => Theme(
           data: _theme,
-          child: SafeArea(
-            top: false,
-            child: tall
-                ? SizedBox(
-                    height: MediaQuery.sizeOf(context).height * .76,
-                    child: child,
-                  )
-                : child,
+          // The bottom route inherits MaterialApp's default (light) body
+          // text. Also supply the palette color for unstyled sheet labels.
+          child: DefaultTextStyle.merge(
+            style: TextStyle(color: _palette.text),
+            child: SafeArea(
+              top: false,
+              child: tall
+                  ? SizedBox(
+                      height: MediaQuery.sizeOf(context).height * .76,
+                      child: child,
+                    )
+                  : child,
+            ),
           ),
         ),
       );
@@ -444,33 +449,35 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
 
   Future<void> _scanPuzzle() async {
     final choice = await _sheet<ImageSource>(
-      Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 8, 24, 12),
-            child: Text(
-              t(
-                'Fit the entire printed grid in the photo. Recognition runs on this device.',
-                '請拍入完整的印刷棋盤。辨識全程在本機完成。',
+      SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 8, 24, 12),
+              child: Text(
+                t(
+                  'Include all four corners. Printed clues fill the solver automatically, on this device.',
+                  '請拍入印刷棋盤的四角。辨識只在本機進行，數字會自動填入解題器。',
+                ),
+                textAlign: TextAlign.center,
               ),
-              textAlign: TextAlign.center,
             ),
-          ),
-          ListTile(
-            key: const Key('take-photo'),
-            leading: const Icon(Icons.camera_alt_outlined),
-            title: Text(t.camera),
-            onTap: () => Navigator.pop(context, ImageSource.camera),
-          ),
-          ListTile(
-            key: const Key('choose-photo'),
-            leading: const Icon(Icons.photo_library_outlined),
-            title: Text(t.gallery),
-            onTap: () => Navigator.pop(context, ImageSource.gallery),
-          ),
-          const SizedBox(height: 12),
-        ],
+            ListTile(
+              key: const Key('take-photo'),
+              leading: const Icon(Icons.camera_alt_outlined),
+              title: Text(t.camera),
+              onTap: () => Navigator.pop(context, ImageSource.camera),
+            ),
+            ListTile(
+              key: const Key('choose-photo'),
+              leading: const Icon(Icons.photo_library_outlined),
+              title: Text(t.gallery),
+              onTap: () => Navigator.pop(context, ImageSource.gallery),
+            ),
+            const SizedBox(height: 12),
+          ],
+        ),
       ),
     );
     if (choice == null || !mounted) return;
@@ -483,7 +490,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
         widget.store != null) {
       return;
     }
-    await _readPhoto(_scanner.recover);
+    await _readPhoto(_scanner.recover, recovering: true);
   }
 
   Future<void> _comparePhoto() async {
@@ -535,12 +542,15 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
   Future<void> _readPhoto(
     Future<PhotoCapture?> Function() pick, {
     bool recrop = false,
+    bool recovering = false,
   }) async {
     if (!_canPlay) return;
     final oldMessage = _message;
     setState(() {
       _busy = true;
-      _message = t('Reading printed clues…', '正在辨識題目…');
+      if (!recovering) {
+        _message = t('Reading printed clues…', '正在辨識題目…');
+      }
     });
     PhotoCapture? capture;
     String? failure;

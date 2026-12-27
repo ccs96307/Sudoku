@@ -82,6 +82,11 @@ void main() {
       );
       await launch();
       await tap(const Key('scan'));
+      final help = find.textContaining('會自動填入解題器');
+      final helpText = tester.widget<RichText>(
+        find.descendant(of: help, matching: find.byType(RichText)),
+      );
+      expect(helpText.text.style?.color, SudokuPalette.all.first.text);
       await tap(pick);
       expect(scanner.source, source);
       final id = store.current.info.id;
