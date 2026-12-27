@@ -1,4 +1,4 @@
-package com.example.still_sudoku
+package io.github.ccs96307.stillsudoku
 
 import io.flutter.embedding.android.FlutterActivity
 

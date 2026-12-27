@@ -1,14 +1,25 @@
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
     id("kotlin-android")
-    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val signingFile = file(
+    System.getenv("STILL_SUDOKU_SIGNING_FILE")
+        ?: "${System.getProperty("user.home")}/.android/still-sudoku/key.properties"
+)
+val signing = Properties()
+if (signingFile.isFile) {
+    signingFile.inputStream().use { signing.load(it) }
+} else if (gradle.startParameter.taskNames.any { it.contains("Release", true) }) {
+    throw GradleException("Missing private Still Sudoku key.properties. See docs/HANDOFF.md.")
+}
+
 android {
-    namespace = "com.example.still_sudoku"
+    namespace = "io.github.ccs96307.stillsudoku"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -18,28 +29,45 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.example.still_sudoku"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
+        applicationId = "io.github.ccs96307.stillsudoku"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("distribution") {
+            if (signingFile.isFile) {
+                storeFile = file(signing.getProperty("storeFile"))
+                storePassword = signing.getProperty("storePassword")
+                keyAlias = signing.getProperty("keyAlias")
+                keyPassword = signing.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("distribution")
         }
+    }
+}
+
+// Keep the original development app and its local saves separate. A debug
+// install must never try to uninstall a production app signed by another key.
+androidComponents {
+    onVariants(selector().withBuildType("debug")) {
+        it.applicationId.set("com.example.still_sudoku")
+    }
+    onVariants(selector().withBuildType("profile")) {
+        it.applicationId.set("com.example.still_sudoku.profile")
     }
 }
 
 kotlin {
     compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_17)
+        jvmTarget = JvmTarget.JVM_17
     }
 }
 

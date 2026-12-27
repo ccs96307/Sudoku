@@ -1,10 +1,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
         android:label="Still Sudoku"
+        android:appCategory="game"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/extraction_rules"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/still_icon">
         <activity
-            android:name=".MainActivity"
+            android:name="io.github.ccs96307.stillsudoku.MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
             android:taskAffinity=""

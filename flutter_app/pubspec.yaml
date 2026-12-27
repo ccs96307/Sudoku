@@ -1,5 +1,5 @@
 name: still_sudoku
-description: A polished, cross-platform Sudoku game.
+description: Offline daily Sudoku, practice and printed puzzle recognition.
 publish_to: none
 version: 1.0.0+1
 
