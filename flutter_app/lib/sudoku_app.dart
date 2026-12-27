@@ -4,7 +4,6 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:image_cropper/image_cropper.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -15,7 +14,7 @@ import 'ui/labels.dart';
 import 'ui/library_sheet.dart';
 import 'ui/privacy_dialog.dart';
 import 'puzzle_scanner.dart';
-import 'scan/photo.dart';
+import 'scan/reader.dart' show conflicts;
 import 'sudoku_engine.dart';
 import 'theme_palette.dart';
 
@@ -39,16 +38,19 @@ class _Snapshot {
     required this.solution,
     required this.notes,
     required this.customPuzzle,
+    required this.uncertain,
   });
   final SudokuGrid grid;
   final SudokuGrid givens;
   final SudokuGrid solution;
   final List<Set<int>> notes;
   final bool customPuzzle;
+  final Set<int> uncertain;
 }
 
 class SudokuHome extends StatefulWidget {
-  const SudokuHome({this.store, this.now, super.key});
+  const SudokuHome({this.store, this.now, this.scanner, super.key});
+  final PuzzleScanner? scanner;
   final GameStore? store;
   final DateTime Function()? now;
 
@@ -59,7 +61,14 @@ class SudokuHome extends StatefulWidget {
 class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
   static const _storageKey = 'still_sudoku_state_v1';
   final _focusNode = FocusNode();
-  final _imagePicker = ImagePicker();
+  late final _scanner = widget.scanner ?? PuzzleScanner();
+  PhotoCapture? _capture;
+  Set<int> _uncertain = {};
+  bool _pickedCell = false;
+  bool get _photoDraft => _customPuzzle && _info?.kind == GameKind.scan;
+  String get _photoGuide => t.photoGuide(
+    {..._uncertain, ...conflicts(_grid.expand((r) => r).toList())}.length,
+  );
   SudokuPalette _palette = SudokuPalette.all.first;
   SudokuGrid _grid = List.generate(9, (_) => List.filled(9, 0));
   SudokuGrid _givens = List.generate(9, (_) => List.filled(9, 0));
@@ -103,7 +112,9 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
           (cell) => cell.value == _solution[row.key][cell.key],
         ),
       );
-  String get _entryGuide => _info?.solver == true
+  String get _entryGuide => _photoDraft
+      ? _photoGuide
+      : _info?.solver == true
       ? t.blank
       : _rapidEntry
       ? t('Choose a digit, then a square.', '先選數字，再點格子。')
@@ -239,6 +250,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
     revealed: _usedSolve,
     completedAt: _completedAt,
     beforeReveal: _beforeReveal,
+    uncertain: Set.of(_uncertain),
   );
 
   Future<void> _save() {
@@ -257,6 +269,9 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
 
   void _adopt(GameRecord game, {String? message}) {
     setState(() {
+      _capture = null;
+      _uncertain = Set.of(game.uncertain);
+      _pickedCell = false;
       _info = game.info;
       _grid = copyGrid(game.grid);
       _givens = copyGrid(game.givens);
@@ -278,6 +293,8 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
           message ??
           (_isSolved
               ? (_usedSolve ? t.solved : t.completed)
+              : _photoDraft
+              ? _photoGuide
               : game.seconds > 0 || game.hints > 0 || game.favorite
               ? t.saved
               : _entryGuide);
@@ -333,16 +350,18 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
     message: day == null ? t('A fresh grid, just for you.', '新的一局，慢慢來。') : null,
   );
 
-  GameRecord _custom([SudokuGrid? clues]) => GameRecord(
-    info: GameInfo.custom(clues),
-    grid: copyGrid(clues ?? blankGrid()),
-    givens: blankGrid(),
-    solution: blankGrid(),
-    notes: emptyNotes(),
-    draft: true,
-    updated: _now().millisecondsSinceEpoch,
-    selected: 0,
-  );
+  GameRecord _custom([SudokuGrid? clues, Set<int> uncertain = const {}]) =>
+      GameRecord(
+        uncertain: Set.of(uncertain),
+        info: GameInfo.custom(clues),
+        grid: copyGrid(clues ?? blankGrid()),
+        givens: blankGrid(),
+        solution: blankGrid(),
+        notes: emptyNotes(),
+        draft: true,
+        updated: _now().millisecondsSinceEpoch,
+        selected: uncertain.isEmpty ? 0 : uncertain.first,
+      );
 
   Future<void> _startCustomPuzzle() =>
       _switchGame(() async => _custom(), message: t.blank);
@@ -455,9 +474,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
       ),
     );
     if (choice == null || !mounted) return;
-    await _readPhoto(
-      () => _imagePicker.pickImage(source: choice, requestFullMetadata: false),
-    );
+    await _readPhoto(() => _scanner.pick(choice));
   }
 
   Future<void> _recoverPicker() async {
@@ -466,113 +483,88 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
         widget.store != null) {
       return;
     }
+    await _readPhoto(_scanner.recover);
+  }
+
+  Future<void> _comparePhoto() async {
+    final photo = _capture;
+    if (!_canPlay || photo == null || !_photoDraft) return;
+    _modal = true;
+    bool? recrop;
     try {
-      final lost = await _imagePicker.retrieveLostData();
-      if (!mounted || !_canPlay || lost.isEmpty) return;
-      final files = lost.files;
-      if (files != null && files.isNotEmpty) {
-        await _readPhoto(() async => files.first);
-      } else {
-        setState(
-          () => _message = t('Please choose the photo again.', '請重新選取照片。'),
-        );
-      }
-    } on PlatformException {
-      // A missing picker must never block opening a saved game.
+      recrop = await comparePhoto(context, photo.scan!.preview, t, _theme);
+    } finally {
+      unawaited(MemoryImage(photo.scan!.preview).evict());
+      _modal = false;
+    }
+    if (mounted && recrop == true) {
+      await _readPhoto(() async => photo, recrop: true);
     }
   }
 
-  Future<void> _readPhoto(Future<XFile?> Function() pick) async {
+  Future<bool> _offerCrop() async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => Theme(
+          data: _theme,
+          child: AlertDialog(
+            title: Text(t('Full grid not found', '未找到完整棋盤')),
+            content: Text(
+              t(
+                'Include all four corners. Try another photo, or crop around the full grid.',
+                '請將棋盤四角都拍入，或手動框出完整的棋盤。',
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(t.cancel),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(t('Crop', '手動裁切')),
+              ),
+            ],
+          ),
+        ),
+      ) ??
+      false;
+
+  /// OCR is input, not a request for the answer. Persist the recognized
+  /// board as a separate editable draft before exposing the Solve action.
+  Future<void> _readPhoto(
+    Future<PhotoCapture?> Function() pick, {
+    bool recrop = false,
+  }) async {
     if (!_canPlay) return;
     final oldMessage = _message;
-    setState(() => _busy = true);
-    final copies = <String>[];
-    Correction? result;
+    setState(() {
+      _busy = true;
+      _message = t('Reading printed clues…', '正在辨識題目…');
+    });
+    PhotoCapture? capture;
     String? failure;
     try {
       final photo = await pick();
-      if (photo == null) return;
-      copies.add(photo.path);
-      if (!mounted) return;
-      setState(() => _message = t('Reading printed clues…', '正在辨識題目…'));
-      var scan = await recognizeSudoku(photo);
-      if (scan == null && mounted) {
-        final cropInstead = await showDialog<bool>(
-          context: context,
-          builder: (context) => Theme(
-            data: _theme,
-            child: AlertDialog(
-              title: Text(t('Full grid not found', '未找到完整棋盤')),
-              content: Text(
-                t(
-                  'Include all four corners. Try another photo, or crop around the full grid.',
-                  '請將棋盤四角都拍入，或手動框出完整的棋盤。',
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context, false),
-                  child: Text(t.cancel),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(context, true),
-                  child: Text(t('Crop', '手動裁切')),
-                ),
-              ],
-            ),
-          ),
-        );
-        if (cropInstead != true) return;
+      if (!mounted || photo == null) return;
+      var scan = photo.scan;
+      if (recrop || scan == null) {
+        if (!recrop && !await _offerCrop()) return;
+        if (!mounted) return;
+        scan = await _scanner.crop(photo.bytes, _palette, t);
       }
-      while (mounted) {
-        if (scan == null || !scan.digits.any((d) => d > 0)) {
-          final title = t('Crop to all four edges of the grid', '將裁切框對齊棋盤四邊');
-          final crop = await ImageCropper().cropImage(
-            sourcePath: photo.path,
-            maxHeight: 1600,
-            maxWidth: 1600,
-            aspectRatio: const CropAspectRatio(ratioX: 1, ratioY: 1),
-            compressFormat: ImageCompressFormat.png,
-            uiSettings: [
-              AndroidUiSettings(
-                toolbarTitle: title,
-                toolbarColor: _palette.panel,
-                toolbarWidgetColor: _palette.text,
-                lockAspectRatio: true,
-                initAspectRatio: CropAspectRatioPreset.square,
-              ),
-              IOSUiSettings(
-                title: title,
-                aspectRatioLockEnabled: true,
-                resetAspectRatioEnabled: false,
-              ),
-            ],
-          );
-          if (crop == null) return;
-          copies.add(crop.path);
-          if (!mounted) return;
-          scan = await recognizeSudoku(XFile(crop.path), cropped: true);
-        }
-        if (!mounted || scan == null) return;
-        final reading = scan;
-        result = await Navigator.of(context).push<Correction>(
-          MaterialPageRoute(
-            builder: (_) => Theme(
-              data: _theme,
-              child: PuzzleScanReview(scan: reading, labels: t),
-            ),
-          ),
-        );
-        if (result == null || result.grid != null) break;
-        scan = null; // The player requested a new crop, not a new game.
+      if (!mounted || scan == null) return;
+      if (!scan.digits.any((n) => n > 0)) {
+        failure = t('No digits found. Try another photo.', '沒有辨識到數字，請重新拍攝。');
+        return;
       }
+      capture = (bytes: photo.bytes, scan: scan);
     } on Object {
       failure = t(
         'Could not read the photo. Check camera access or try another image.',
         '讀取失敗，請檢查相機權限或改用其他照片。',
       );
     } finally {
-      await discardPickerCopies(copies);
       if (mounted) {
         setState(() {
           _busy = false;
@@ -580,15 +572,12 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
         });
       }
     }
-    final grid = result?.grid;
-    if (!mounted || grid == null) return;
-    final scanned = _custom(grid);
-    await _switchGame(
-      () => Future.value(scanned),
-      message: isValidGrid(grid) ? t.blank : t.check,
-    );
-    if (mounted && _info?.id == scanned.info.id && result!.solve) {
-      await _solve();
+    if (!mounted || capture == null) return;
+    final scan = capture.scan!;
+    final scanned = _custom(rows(scan.digits), scan.uncertain);
+    await _switchGame(() async => scanned);
+    if (mounted && _info?.id == scanned.info.id) {
+      setState(() => _capture = capture);
     }
   }
 
@@ -624,6 +613,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
         solution: copyGrid(_solution),
         notes: _notes.map((items) => Set<int>.of(items)).toList(),
         customPuzzle: _customPuzzle,
+        uncertain: Set.of(_uncertain),
       ),
     );
     if (_history.length > 80) _history.removeAt(0);
@@ -631,6 +621,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
 
   void _undo() {
     if (!_canPlay) return;
+    _pickedCell = false;
     if (_usedSolve && _beforeReveal != null) {
       final old = _beforeReveal!;
       setState(() {
@@ -646,7 +637,9 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
         _usedSolve = false;
         _beforeReveal = null;
         _completedAt = null;
-        _message = t('Last move undone.', '已復原上一步。');
+        _message = _photoDraft
+            ? _photoGuide
+            : t('Last move undone.', '已復原上一步。');
       });
     } else {
       if (_history.isEmpty) return;
@@ -657,8 +650,11 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
         _solution = copyGrid(snapshot.solution);
         _notes = snapshot.notes;
         _customPuzzle = snapshot.customPuzzle;
+        _uncertain = snapshot.uncertain;
         _completedAt = null;
-        _message = t('Last move undone.', '已復原上一步。');
+        _message = _photoDraft
+            ? _photoGuide
+            : t('Last move undone.', '已復原上一步。');
       });
     }
     unawaited(_save());
@@ -678,6 +674,11 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
         if (!marks.add(digit)) marks.remove(digit);
         return;
       }
+      if (_photoDraft) {
+        _uncertain.remove(_selected);
+        _pickedCell = false;
+        _armedDigit = null;
+      }
       _grid[row][column] = digit;
       _notes[_selected].clear();
       if (_isSolved) {
@@ -685,7 +686,11 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
         _armedDigit = null;
         _message = '${t.completed} · $_time';
       } else if (_customPuzzle) {
-        _message = isValidGrid(_grid) ? t.blank : t.check;
+        _message = _photoDraft
+            ? _photoGuide
+            : isValidGrid(_grid)
+            ? t.blank
+            : t.check;
       } else {
         _message = digit != _solution[row][column]
             ? t('Check this number.', '請檢查這個數字。')
@@ -703,9 +708,11 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
     _remember();
     setState(() {
       _armedDigit = null;
+      _uncertain.remove(_selected);
+      _pickedCell = false;
       _grid[row][column] = 0;
       _notes[_selected].clear();
-      _message = t('Cell cleared.', '已清除這一格。');
+      _message = _photoDraft ? _photoGuide : t('Cell cleared.', '已清除這一格。');
     });
     unawaited(_save());
   }
@@ -762,6 +769,8 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
         }
         _pencil = false;
         _armedDigit = null;
+        _capture = null;
+        _pickedCell = false;
         _usedSolve = true;
         _notes = emptyNotes();
         _message = t('Revealing the solution…', '正在顯示解答…');
@@ -853,7 +862,10 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
   void _move(int dx, int dy) {
     final row = (_selected ~/ 9 + dy).clamp(0, 8).toInt();
     final column = (_selected % 9 + dx).clamp(0, 8).toInt();
-    setState(() => _selected = row * 9 + column);
+    setState(() {
+      _selected = row * 9 + column;
+      _pickedCell = _photoDraft;
+    });
   }
 
   String get _time => elapsedLabel(_seconds);
@@ -1128,23 +1140,49 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
   Widget _gamePanel({required bool tight}) {
     final date = _info!.kind == GameKind.daily ? _info!.day : null;
     final name = _info!.solver ? t.kind(_info!.kind) : t.level(_difficulty);
+    final compare = _photoDraft && _capture != null;
     return Column(
       children: [
         Row(
           children: [
-            Expanded(
-              child: Text(
-                date == null
-                    ? name
-                    : '${date == _today ? t.today : date}  ·  $name',
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: _palette.muted,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
+            if (compare)
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: SizedBox(
+                    height: tight ? 24 : 32,
+                    child: TextButton.icon(
+                      key: const Key('compare-photo'),
+                      icon: const Icon(Icons.image_outlined, size: 17),
+                      style: TextButton.styleFrom(
+                        foregroundColor: _palette.accent,
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        padding: const EdgeInsets.symmetric(horizontal: 5),
+                      ),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(t.viewPhoto),
+                      ),
+                      onPressed: _comparePhoto,
+                    ),
+                  ),
+                ),
+              )
+            else
+              Expanded(
+                child: Text(
+                  date == null
+                      ? name
+                      : '${date == _today ? t.today : date}  ·  $name',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: _palette.muted,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
-            ),
             if (_isSolved)
               Icon(
                 statusIcon(
@@ -1338,6 +1376,14 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
               final conflict = _customPuzzle
                   ? _hasConflictAt(row, col)
                   : value != 0 && value != _solution[row][col];
+              final marked = _photoDraft && _uncertain.contains(index);
+              final unsure = marked && !conflict;
+              const reviewInk = Color(0xff422404);
+              final edge = conflict
+                  ? _palette.error
+                  : unsure
+                  ? reviewInk
+                  : _palette.accentInk;
               final thickRight = col == 2 || col == 5;
               final thickBottom = row == 2 || row == 5;
               return Semantics(
@@ -1347,12 +1393,15 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                 ),
                 selected: selected,
                 button: true,
-                hint: conflict ? t.check : null,
+                hint: conflict || marked ? t.check : null,
                 child: GestureDetector(
                   key: ValueKey('cell-$index'),
                   onTap: () {
                     if (!_canPlay) return;
-                    setState(() => _selected = index);
+                    setState(() {
+                      _selected = index;
+                      _pickedCell = _photoDraft;
+                    });
                     if (_rapidEntry && _armedDigit != null) {
                       _enter(_armedDigit!);
                     }
@@ -1364,6 +1413,8 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                     decoration: BoxDecoration(
                       color: conflict
                           ? _palette.errorBackground
+                          : unsure
+                          ? const Color(0xffffd78b)
                           : selected
                           ? _palette.accent
                           : same
@@ -1373,9 +1424,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                           : _palette.panel,
                       border: Border(
                         left: BorderSide(
-                          color: selected
-                              ? (conflict ? _palette.error : _palette.accentInk)
-                              : _palette.line,
+                          color: selected ? edge : _palette.line,
                           width: selected
                               ? 3
                               : col % 3 == 0
@@ -1383,9 +1432,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                               : .45,
                         ),
                         top: BorderSide(
-                          color: selected
-                              ? (conflict ? _palette.error : _palette.accentInk)
-                              : _palette.line,
+                          color: selected ? edge : _palette.line,
                           width: selected
                               ? 3
                               : row % 3 == 0
@@ -1393,9 +1440,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                               : .45,
                         ),
                         right: BorderSide(
-                          color: selected
-                              ? (conflict ? _palette.error : _palette.accentInk)
-                              : _palette.line,
+                          color: selected ? edge : _palette.line,
                           width: selected
                               ? 3
                               : thickRight
@@ -1403,9 +1448,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                               : .45,
                         ),
                         bottom: BorderSide(
-                          color: selected
-                              ? (conflict ? _palette.error : _palette.accentInk)
-                              : _palette.line,
+                          color: selected ? edge : _palette.line,
                           width: selected
                               ? 3
                               : thickBottom
@@ -1438,6 +1481,8 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                                 style: TextStyle(
                                   color: conflict
                                       ? _palette.error
+                                      : unsure
+                                      ? reviewInk
                                       : selected
                                       ? _palette.accentInk
                                       : _customPuzzle || _givens[row][col] != 0
@@ -1450,6 +1495,15 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                                       ? FontWeight.w800
                                       : FontWeight.w600,
                                 ),
+                              ),
+                            )
+                          : marked
+                          ? const Text(
+                              '?',
+                              style: TextStyle(
+                                color: reviewInk,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800,
                               ),
                             )
                           : _noteView(index),
@@ -1498,7 +1552,9 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
               key: ValueKey('digit-$digit'),
               onTap: () {
                 if (_isSolved || !_canPlay) return;
-                if (_rapidEntry) {
+                // Photo edits are one-shot: accept cell-first as well as
+                // number-first without arming an accidental second overwrite.
+                if (_rapidEntry && !(_photoDraft && _pickedCell)) {
                   setState(
                     () => _armedDigit = _armedDigit == digit ? null : digit,
                   );
@@ -1849,6 +1905,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
     if (confirmed == true) {
       setState(() {
         _armedDigit = null;
+        _pickedCell = false;
         if (originalZh != _zh) {
           _message = _isSolved ? (_usedSolve ? t.solved : t.completed) : null;
         }

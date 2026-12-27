@@ -80,7 +80,11 @@ class GameRecord {
     this.revealed = false,
     this.completedAt,
     this.beforeReveal,
+    this.uncertain = const <int>{},
   });
+
+  /// OCR warnings are cell indices, never photos or paths to private files.
+  final Set<int> uncertain;
   final GameInfo info;
   final SudokuGrid grid;
   final SudokuGrid givens;
@@ -129,6 +133,7 @@ class GameRecord {
       'revealed': revealed,
       'completedAt': completedAt,
       if (beforeReveal != null) 'beforeReveal': beforeReveal,
+      if (uncertain.isNotEmpty) 'uncertain': uncertain.toList()..sort(),
     }),
   };
 
@@ -168,6 +173,12 @@ class GameRecord {
       revealed: data['revealed'] == true,
       completedAt: data['completedAt'] as int?,
       beforeReveal: data['beforeReveal'] as Map<String, dynamic>?,
+      uncertain: info.kind == GameKind.scan && data['uncertain'] is List
+          ? (data['uncertain'] as List)
+                .whereType<int>()
+                .where((i) => i >= 0 && i < 81)
+                .toSet()
+          : const <int>{},
     );
     game._validate();
     return game;

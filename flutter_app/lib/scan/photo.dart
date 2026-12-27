@@ -51,14 +51,20 @@ Future<void> discardPickerCopies(Iterable<String> paths) async {
 /// Keep smaller JPEGs byte-exact. Scaling via image_picker re-encodes even
 /// photos below the requested bounds. Large frames use the platform's scaled
 /// decoder before we pass RGBA pixels to the background isolate.
-Future<ScanResult?> recognizeSudoku(XFile file, {bool cropped = false}) async {
+Future<Uint8List> readPhotoBytes(XFile file) async {
   if (await file.length() > 32 * 1024 * 1024) {
     throw const FormatException('Photo is too large.');
   }
+  return file.readAsBytes();
+}
+
+Future<ScanResult?> recognizeSudoku(
+  Uint8List bytes, {
+  bool cropped = false,
+}) async {
   final model = Uint8List.sublistView(
     await rootBundle.load('assets/digits.bin'),
   );
-  final bytes = await file.readAsBytes();
   final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
   ui.ImageDescriptor? descriptor;
   ui.Codec? codec;

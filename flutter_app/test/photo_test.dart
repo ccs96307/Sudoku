@@ -1,9 +1,15 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:still_sudoku/puzzle_scanner.dart';
+import 'package:still_sudoku/storage/game_record.dart';
+import 'package:still_sudoku/storage/game_store.dart';
+import 'package:still_sudoku/sudoku_app.dart';
+import 'package:still_sudoku/theme_palette.dart';
 import 'package:still_sudoku/scan/classifier.dart';
 import 'package:still_sudoku/scan/decode.dart';
 import 'package:still_sudoku/scan/features.dart';
@@ -44,63 +50,147 @@ void main() {
     expect(reading.board.width, boardSize);
   });
 
-  testWidgets(
-    'a wrong OCR clue can be replaced, compared, undone or erased before solve',
-    (tester) async {
-      final clues = List.filled(81, 0)
-        ..[0] = 5
-        ..[8] = 5;
-      final photo = ScanResult(clues, {
-        1,
-      }, previewPng(Luma(128, 128, Uint8List(16384))));
-      Correction? result;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Builder(
-            builder: (context) {
-              return TextButton(
-                onPressed: () async {
-                  result = await Navigator.of(context).push<Correction>(
-                    MaterialPageRoute(
-                      builder: (_) => PuzzleScanReview(
-                        scan: photo,
-                        labels: const Labels(true),
-                      ),
-                    ),
-                  );
-                },
-                child: const Text('open'),
-              );
-            },
+  for (final source in ImageSource.values) {
+    testWidgets('auto-fill stays editable until Solve: ${source.name}', (
+      tester,
+    ) async {
+      tester.view
+        ..devicePixelRatio = 1
+        ..physicalSize = const Size(320, 568)
+        ..padding = FakeViewPadding(top: 24, bottom: 48);
+      addTearDown(tester.view.reset);
+      final store = _Store();
+      final previous = store.current.info.id;
+      final scanner = _Scanner();
+
+      Future<void> launch() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: SudokuHome(store: store, scanner: scanner),
           ),
-        ),
-      );
-      await tester.tap(find.text('open'));
-      await tester.pumpAndSettle();
-      Future<void> tap(String name) async {
-        await tester.tap(find.byKey(Key(name)));
+        );
         await tester.pumpAndSettle();
       }
 
-      expect(
-        tester
-            .widget<FilledButton>(find.byKey(const Key('solve-scan')))
-            .onPressed,
-        isNull,
+      Future<void> tap(Key key) async {
+        await tester.tap(find.byKey(key));
+        await tester.pumpAndSettle();
+      }
+
+      final pick = Key(
+        source == ImageSource.camera ? 'take-photo' : 'choose-photo',
       );
-      await tap('compare-photo');
-      expect(find.byType(Image), findsOneWidget);
-      await tap('brush-6');
-      await tap('review-0');
-      await tap('brush-0');
-      await tap('review-8');
-      await tester.tap(find.byTooltip('復原'));
+      await launch();
+      await tap(const Key('scan'));
+      await tap(pick);
+      expect(scanner.source, source);
+      final id = store.current.info.id;
+      expect(id, isNot(previous));
+      expect(store.current.info.kind, GameKind.scan);
+      expect(store.current.draft, isTrue);
+      expect(store.current.grid[0], [5, 0, 0, 0, 0, 0, 0, 0, 5]);
+      expect(store.current.grid[7][5], 4);
+      expect(store.current.uncertain, {0, 1});
+      expect(store.current.givens, blankGrid());
+      expect(store.current.solution, blankGrid());
+      expect(find.text('?'), findsOneWidget);
+      expect(find.text('載入題目'), findsNothing);
+      expect(find.byKey(const Key('cell-80')), findsOneWidget);
+      expect(
+        tester.getRect(find.byKey(const Key('solve'))).bottom,
+        lessThanOrEqualTo(520),
+      );
+      await tap(const Key('solve'));
+      expect(find.text('請校正標示的數字。'), findsOneWidget);
+      expect(store.current.draft, isTrue);
+      await tap(const Key('compare-photo'));
+      expect(find.byKey(const Key('scan-image')), findsOneWidget);
+      await tap(const Key('recrop'));
+      expect(scanner.cropped, isTrue);
+      expect(store.current.info.id, id);
+      await tap(const Key('cell-0'));
+      await tap(const Key('digit-6'));
+      expect(store.current.grid.first.first, 6);
+      expect(store.current.uncertain, {1});
+      await tap(const ValueKey(Icons.undo_rounded));
+      expect(store.current.uncertain, {0, 1});
+      expect(store.current.grid.first.first, 5);
+      await tap(const Key('digit-6'));
+      await tap(const Key('cell-0'));
+      await tap(const Key('cell-8'));
+      expect(store.current.grid.first.first, 6);
+      expect(store.current.grid.first.last, 5);
+      await tap(const ValueKey(Icons.backspace_outlined));
+      expect(store.current.grid.first.last, 0);
+      expect(store.current.info.original.first.last, 5);
+      scanner.cancel = true;
+      await tap(const Key('scan'));
+      await tap(pick);
+      expect(store.current.info.id, id);
+      expect(store.current.grid.first.last, 0);
+      await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
-      await tap('solve-scan');
-      expect(result?.grid?.first.first, 6);
-      expect(result?.grid?.first.last, 5);
-      expect(result?.solve, isTrue);
-      expect(clues[0], 5);
-    },
+      await launch();
+      expect(store.current.info.id, id);
+      expect(find.byKey(const Key('compare-photo')), findsNothing);
+      expect(store.current.draft, isTrue);
+      expect(store.current.grid.first.first, 6);
+      expect(store.current.grid.first.last, 0);
+      expect(store.current.uncertain, {1});
+      expect(find.text('?'), findsOneWidget);
+      await tap(const Key('cell-1'));
+      await tap(const ValueKey(Icons.backspace_outlined));
+      expect(store.current.uncertain, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    });
+  }
+}
+
+class _Scanner extends Fake implements PuzzleScanner {
+  ImageSource? source;
+  bool cropped = false;
+  bool cancel = false;
+
+  @override
+  Future<PhotoCapture?> pick(ImageSource choice) async {
+    source = choice;
+    if (cancel) return null;
+    final clues = List.filled(81, 0)
+      ..[0] = 5
+      ..[8] = 5
+      ..[68] = 4;
+    final bytes = previewPng(Luma(128, 128, Uint8List(16384)));
+    return (bytes: bytes, scan: ScanResult(clues, {0, 1}, bytes));
+  }
+
+  @override
+  Future<ScanResult?> crop(
+    Uint8List original,
+    SudokuPalette palette,
+    Labels t,
+  ) async {
+    cropped = true;
+    return null;
+  }
+}
+
+class _Store extends Fake implements GameStore {
+  GameRecord current = GameRecord(
+    info: GameInfo.custom(),
+    grid: blankGrid(),
+    givens: blankGrid(),
+    solution: blankGrid(),
+    notes: emptyNotes(),
+    updated: 0,
+    draft: true,
   );
+  @override
+  Future<String?> setting(String key) async =>
+      key == 'preferences' ? jsonEncode({'zh': true}) : '1';
+  @override
+  Future<GameRecord?> active() async => current;
+  @override
+  Future<void> save(GameRecord value) async =>
+      current = GameRecord.fromRow(value.toRow());
 }

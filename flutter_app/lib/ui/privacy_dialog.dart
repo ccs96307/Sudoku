@@ -32,8 +32,8 @@ Future<void> showPrivacyDialog(
         const SizedBox(height: 12),
         Text(
           t(
-            'Scanning reads only the picture you take or choose. Recognition runs locally. Only confirmed digits enter the game. We try to remove temporary copies after use; clearing the app cache removes leftovers. The system camera and photo provider manage their own copies separately.',
-            '拍照辨識只讀取你拍攝或選擇的圖片，並在本機運算。僅確認後的數字會匯入遊戲。用後會嘗試清除暫存副本，殘留檔案可清除 App 快取移除。系統相機與相簿另行管理自己的副本。',
+            'Scanning reads only the picture you take or choose. Recognition runs locally. Recognized digits and review marks are saved automatically, never the image. The photo is available to compare until you solve or switch puzzles. We try to remove temporary copies after use; clearing the app cache removes leftovers. The system camera and photo provider manage their own copies separately.',
+            '拍照辨識只讀取你拍攝或選擇的圖片，並在本機運算。辨識的數字與待核對標記會自動存檔，圖片不存入題庫。原圖可在解題或換題前對照。用後會嘗試清除暫存副本，殘留檔案可清除 App 快取移除。系統相機與相簿另行管理自己的副本。',
           ),
         ),
         const SizedBox(height: 12),

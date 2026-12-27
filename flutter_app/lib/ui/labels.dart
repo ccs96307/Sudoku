@@ -53,6 +53,15 @@ class Labels {
     '無法儲存，請確認剩餘空間後重試。',
   );
   String get photo => call('Scan photo', '拍照辨識');
+  String get viewPhoto => call('View photo', '對照原圖');
+  String get crop => call('Crop or rotate', '重新裁切或旋轉');
+  String get edit => call('Edit clues', '繼續校正');
+  String photoGuide(int marked) => marked > 0
+      ? call(
+          'Check $marked highlighted ${marked == 1 ? 'cell' : 'cells'}, then tap Solve.',
+          '請核對標記的 $marked 格，再按「一鍵解題」。',
+        )
+      : call('Edit any clue, then tap Solve.', '已自動填入。修改後按「一鍵解題」。');
   String get solve => call('Solve', '一鍵解題');
   String get undo => call('Undo', '復原');
   String get erase => call('Erase', '清除');
