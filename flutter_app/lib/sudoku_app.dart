@@ -13,6 +13,7 @@ import 'storage/game_store.dart';
 import 'ui/calendar_sheet.dart';
 import 'ui/labels.dart';
 import 'ui/library_sheet.dart';
+import 'ui/privacy_dialog.dart';
 import 'puzzle_scanner.dart';
 import 'scan/photo.dart';
 import 'sudoku_engine.dart';
@@ -162,11 +163,16 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
       }
       _store = db;
       if (await db.setting('migrated') == null) {
-        await db.migrate(
-          widget.store == null
-              ? await SharedPreferencesAsync().getString(_storageKey)
-              : null,
-        );
+        String? legacy;
+        if (widget.store == null) {
+          try {
+            legacy = await SharedPreferencesAsync().getString(_storageKey);
+          } on Object {
+            // Unavailable preferences should not block opening SQLite.
+            // Keep the old slot in place for manual recovery.
+          }
+        }
+        await db.migrate(legacy);
       }
       final settings = await db.setting('preferences');
       if (settings != null) {
@@ -1668,6 +1674,15 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                       refresh(() {});
                       setState(() => _rapidEntry = value);
                     },
+                  ),
+                  TextButton.icon(
+                    key: const Key('privacy'),
+                    icon: const Icon(Icons.privacy_tip_outlined, size: 17),
+                    onPressed: () => showPrivacyDialog(context, t),
+                    style: TextButton.styleFrom(
+                      foregroundColor: _palette.accent,
+                    ),
+                    label: Text(t('Privacy policy', '隱私權政策')),
                   ),
                   const SizedBox(height: 8),
                   Text(

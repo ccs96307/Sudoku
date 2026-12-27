@@ -2,6 +2,7 @@
 
 const messages = {
   "en": {
+    "privacy": "Privacy policy",
     "home": "Sudoku home",
     "switchLanguage": "Switch language",
     "openSettings": "Open settings",
@@ -109,7 +110,6 @@ const messages = {
     "hintUsed": "Hint {n} · One square filled.",
     "complete": "Puzzle complete.",
     "completeToast": "Puzzle complete",
-    "privacy": "Privacy",
     "scan": "Scan photo",
     "camera": "Take a photo",
     "choosePhoto": "Choose a photo",
@@ -127,6 +127,7 @@ const messages = {
     "checkPhoto": "Compare all the clues with the photo."
   },
   "zh": {
+    "privacy": "隱私權政策",
     "home": "數獨首頁",
     "switchLanguage": "切換語言",
     "openSettings": "開啟設定",
@@ -234,7 +235,6 @@ const messages = {
     "hintUsed": "已使用 {n} 次提示，填入一格。",
     "complete": "解題完成。",
     "completeToast": "解題完成",
-    "privacy": "隱私權",
     "scan": "拍照辨識",
     "camera": "拍攝題目",
     "choosePhoto": "選擇照片",
@@ -265,6 +265,7 @@ function t(key, values = {}) {
 function applyLanguage() {
   document.documentElement.lang = language === 'zh' ? 'zh-Hant' : 'en';
   document.title = t('pageTitle');
+  document.querySelector('#privacy').href = language === 'zh' ? 'privacy.html' : 'privacy.html#english';
   document.querySelector('meta[name="description"]')?.setAttribute('content', t('description'));
   document.querySelectorAll('[data-i18n]').forEach((element) => {
     element.innerHTML = t(element.dataset.i18n);

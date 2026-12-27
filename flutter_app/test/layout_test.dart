@@ -155,6 +155,12 @@ void main() {
         await tester.pumpAndSettle();
         expect(db.record.grid[0][0], 0);
         await tap('settings');
+        await tester.ensureVisible(key('privacy'));
+        await tap('privacy');
+        expect(find.text('Still Sudoku  ·  1.0.0'), findsOneWidget);
+        await tester.tap(find.text(zh ? '關閉' : 'Close'));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(key('language'));
         await tap('language');
         await tester.tap(find.text(zh ? 'Cancel' : '取消'));
         await tester.pumpAndSettle();

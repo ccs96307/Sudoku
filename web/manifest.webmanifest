@@ -1,7 +1,7 @@
 {
-  "name": "Still Sudoku — A little clarity",
+  "name": "Still Sudoku",
   "short_name": "Still Sudoku",
-  "description": "A quiet, beautifully crafted Sudoku for a clearer mind.",
+  "description": "Offline daily Sudoku, unlimited practice and a printed puzzle solver.",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#101918",

@@ -81,6 +81,13 @@ def offline_play(browser, url, args, errors):
     page.reload()
     assert snapshot(page)["id"] == practice["id"]
     assert practice["kind"] == "practice"
+    assert page.locator("#privacy").text_content() == "隱私權政策"
+    policy = ctx.new_page()
+    watch(policy, errors, url)
+    policy.goto(url + "privacy.html#english")
+    expect(policy.locator("#english h1")).to_have_text("Privacy policy")
+    expect(policy.locator("#zh h1")).to_have_text("隱私權政策")
+    policy.close()
     assert page.evaluate("store.page('recent').then(rows=>rows.length)") == 1
     page.locator("#notes").click()
     page.locator("#number-pad button").nth(4).click()
