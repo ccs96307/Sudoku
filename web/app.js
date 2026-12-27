@@ -90,6 +90,7 @@ function updatePage() {
   $('#scan').hidden = !solver;
   $('#calendar-button').hidden = !daily;
   $('#hint').hidden = solver;
+  $('#notes').hidden = solver;
   $('.actions').classList.toggle('solver', solver);
   $('#notes').disabled = solver || isSolved();
   if (daily) {
@@ -431,7 +432,14 @@ function render(popIndex = -1) {
     const related = row === selectedRow || col === selectedCol || (Math.floor(row / 3) === Math.floor(selectedRow / 3) && Math.floor(col / 3) === Math.floor(selectedCol / 3));
     const conflict = Boolean(value && cellPeers(index).some((peer) => state.grid[Math.floor(peer / 9)][peer % 9] === value));
     button.className = ['cell', state.givens[row][col] ? 'given' : value ? 'entry' : '', index === state.selected ? 'selected' : '', related ? 'related' : '', selectedValue && value === selectedValue ? 'same' : '', conflict ? 'conflict' : '', !value && state.notes[index].size ? 'note' : '', index === popIndex ? 'entered' : ''].filter(Boolean).join(' ');
-    button.textContent = value || (state.notes[index].size ? [...state.notes[index]].sort().join('') : '');
+    button.textContent = value || '';
+    if (!value && state.notes[index].size) {
+      for (let digit = 1; digit <= 9; digit++) {
+        const mark = document.createElement('span');
+        if (state.notes[index].has(digit)) mark.textContent = digit;
+        button.append(mark);
+      }
+    }
     if (index !== popIndex && button.classList.contains('entered')) button.classList.remove('entered');
     button.classList.toggle('armed-target', Boolean(armedDigit && !value && !state.givens[row][col]));
     button.setAttribute('aria-selected', String(index === state.selected));
@@ -532,7 +540,7 @@ function erase() {
   armedDigit = null;
   if (state.history.length >= 80) state.history.shift();
   const index = state.selected, row = Math.floor(index / 9), col = index % 9;
-  if (state.givens[row][col]) return;
+  if (state.givens[row][col]) { render(); return; }
   state.history.push({type: 'cell', index, value: state.grid[row][col], notes: [...state.notes[index]]});
   state.grid[row][col] = 0; state.notes[index].clear(); save(true); render();
 }
@@ -717,6 +725,8 @@ $('#favorite').addEventListener('click', () => {
   save(true);
 });
 $('#notes').addEventListener('click', () => {
+  if (activePage === 'solve' || busy || isSolved()) return;
+  armedDigit = null;
   state.noteMode = !state.noteMode;
   setStatus(state.noteMode ? 'notesOn' : 'notesOff');
   render();
@@ -849,16 +859,39 @@ window.addEventListener('sudoku:language-change', () => {
   $('#offline-status').textContent = translate($('#offline-status').dataset.i18n);
 });
 window.addEventListener('DOMContentLoaded', start);
-if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  window.addEventListener('load', async () => {
-    const status = $('#offline-status');
-    try {
-      await navigator.serviceWorker.register('./sw.js', {updateViaCache: 'none'});
-      await navigator.serviceWorker.ready;
-      status.dataset.i18n = 'offlineReady';
-    } catch (_) {
-      status.dataset.i18n = 'offlineFailed';
+async function prepareOffline() {
+  const status = $('#offline-status');
+  const setAvailability = (key) => {
+    status.dataset.i18n = key;
+    status.textContent = translate(key);
+  };
+  if (!('serviceWorker' in navigator) || location.protocol === 'file:') {
+    setAvailability('offlineFailed');
+    return;
+  }
+  try {
+    const registration = await navigator.serviceWorker.register('./sw.js',
+        {updateViaCache: 'none'});
+    if (!registration.active) {
+      // ServiceWorkerContainer.ready never rejects when a required file is
+      // missing. Report a failed first install instead of promising offline.
+      const worker = registration.installing || registration.waiting;
+      if (!worker) throw new Error('Missing cache worker');
+      await new Promise((resolve, reject) => {
+        function check() {
+          if (!['redundant', 'activated'].includes(worker.state)) return;
+          worker.removeEventListener('statechange', check);
+          if (worker.state === 'activated') resolve();
+          else reject(new Error('Incomplete offline cache'));
+        }
+        worker.addEventListener('statechange', check);
+        check();
+      });
     }
-    status.textContent = translate(status.dataset.i18n);
-  });
+    await navigator.serviceWorker.ready;
+    setAvailability('offlineReady');
+  } catch (_) {
+    setAvailability('offlineFailed');
+  }
 }
+window.addEventListener('load', prepareOffline);

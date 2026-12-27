@@ -38,7 +38,12 @@ button:focus-visible, select:focus-visible {outline:3px solid var(--accent);outl
 #daily-challenge {margin-top:12px}
 .board {grid-template-columns:repeat(9,minmax(0,1fr));grid-template-rows:repeat(9,minmax(0,1fr));background:var(--line);padding:2px;gap:1px}
 .cell {min-width:0;min-height:0;color:var(--entry);border-radius:0;font-size:clamp(18px,2.6vw,29px)}
-.cell.note {font-size:clamp(9px,1vw,13px);overflow-wrap:anywhere;white-space:normal;letter-spacing:0;line-height:1.1}
+.cell.note {
+  grid-template:repeat(3,minmax(0,1fr)) / repeat(3,minmax(0,1fr));
+  font:600 clamp(10px,1vw,13px)/1 system-ui,sans-serif;letter-spacing:0;
+  color:var(--entry);padding:1px
+}
+.board .cell.note.selected {outline-offset:-2px;outline-width:2px;padding:2px}
 .cell:nth-child(9n+3),.cell:nth-child(9n+6) {border-right:2px solid var(--muted);margin-right:0}
 .cell:nth-child(n+19):nth-child(-n+27),.cell:nth-child(n+46):nth-child(-n+54) {border-bottom:2px solid var(--muted);margin-bottom:0}
 .cell.related {background:color-mix(in srgb,var(--accent) 17%,var(--panel));box-shadow:none}
@@ -49,7 +54,7 @@ button:focus-visible, select:focus-visible {outline:3px solid var(--accent);outl
 .cell.armed-target {box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 50%,transparent)}
 .board .cell.selected {color:var(--accent-ink);background:var(--accent);box-shadow:none;outline:3px solid var(--accent-ink);outline-offset:-5px}
 .board .cell.selected.conflict {background:var(--error-bg);color:var(--error);outline-color:var(--error)}
-.actions.solver {grid-template-columns:repeat(4,1fr)}
+.actions.solver {grid-template-columns:repeat(3,1fr)}
 .actions #solve {color:var(--accent-ink);background:var(--accent)}
 .status {min-height:31px;height:auto;line-height:1.5}
 #save-warning {background:var(--error-bg);color:var(--error);padding:12px;text-align:center;border-radius:10px}
@@ -99,7 +104,7 @@ footer a {color:var(--muted)}
   .game-bar {gap:6px}
   .entry-help {margin:2px 0 8px}
   .cell,.cell.given {font-size:clamp(17px,5.6vw,28px)}
-  .cell.note {font-size:10px}
+  .cell.note {font-size:clamp(8px,2.42vw,12px)}
   .actions {gap:5px}
   .actions button span {font-size:11px}
   .board .cell.selected {outline:2px solid var(--accent-ink);outline-offset:-4px}

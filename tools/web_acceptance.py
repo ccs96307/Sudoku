@@ -21,15 +21,22 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 class StaticFiles(http.server.SimpleHTTPRequestHandler):
     """Serve only the public site, including its service worker."""
 
+    def do_GET(self):
+        if self.path.endswith("/digits.bin") and self.server.incomplete:
+            self.send_error(503, "Simulated interrupted deployment")
+        else:
+            super().do_GET()
+
     def log_message(self, *args):
         if args and len(args) > 1 and str(args[1]) == "404":
             print("Missing static resource:", args)
 
 
 @contextlib.contextmanager
-def site():
+def site(incomplete=False):
     handler = functools.partial(StaticFiles, directory=str(ROOT / "web"))
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.incomplete = incomplete
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
@@ -80,6 +87,7 @@ def offline_play(browser, url, args, errors):
     ctx.set_offline(True)
     page.reload()
     assert snapshot(page)["id"] == practice["id"]
+    expect(page.locator("#offline-status")).to_have_attribute("data-i18n", "offlineReady")
     assert practice["kind"] == "practice"
     assert page.locator("#privacy").text_content() == "隱私權政策"
     policy = ctx.new_page()
@@ -163,6 +171,10 @@ def offline_play(browser, url, args, errors):
     assert sorted(snapshot(page)["notes"][practice["selected"]]) == [3, 5]
     page.locator('[data-page="solve"]').click()
     assert snapshot(page)["kind"] == "manual"
+    expect(page.locator("#hint")).to_be_hidden()
+    expect(page.locator("#notes")).to_be_hidden()
+    page.keyboard.press("n")
+    assert not snapshot(page)["noteMode"]
     assert not any(sum(snapshot(page)["grid"], []))
     page.locator("#solve").click()
     expect(page.locator("#status")).to_have_text(page.evaluate("t('manualEmpty')"))
@@ -217,6 +229,12 @@ def offline_play(browser, url, args, errors):
     assert snapshot(page)["id"] == generated["id"]
     assert page.evaluate("preferences.theme") == theme
     expect(page.locator("html")).to_have_attribute("lang", "en")
+    page.locator("#notes").click()
+    for digit in "123456789":
+        page.keyboard.press(digit)
+    marks = page.locator(".cell.selected.note")
+    expect(marks).to_have_text("123456789")
+    expect(marks.locator("span")).to_have_count(9)
     for width, height in [(320, 650), (360, 740), (390, 844), (768, 1024),
                           (1024, 768), (1440, 980)]:
         page.set_viewport_size({"width": width, "height": height})
@@ -224,6 +242,14 @@ def offline_play(browser, url, args, errors):
         board = page.locator("#board").bounding_box()
         assert abs(board["width"] - board["height"]) < 2
         assert page.locator("#solve").bounding_box()["x"] >= 0
+        assert marks.evaluate("""cell => {
+          const b = cell.getBoundingClientRect();
+          const children = [...cell.children].map(el=>el.getBoundingClientRect());
+          return children.every(r=>r.left >= b.left && r.right <= b.right &&
+              r.top >= b.top && r.bottom <= b.bottom) &&
+              children[0].top === children[2].top &&
+              children[0].left === children[6].left && children[0].top < children[6].top;
+        }""")
         if width in (390, 1440):
             shoot(page, args.output, f"web-practice-{width}")
     if args.photos:
@@ -463,6 +489,16 @@ def main():
         migration(browser, url, sample, errors)
         concurrent_edits(browser, url, errors)
         stored_history(browser, url, errors)
+        with site(incomplete=True) as incomplete:
+            page = browser.new_page()
+            watch(page, errors, incomplete)
+            page.goto(incomplete)
+            wait_for_game(page)
+            expect(page.locator("#offline-status")).to_have_attribute(
+                "data-i18n", "offlineFailed")
+            assert not page.evaluate("!!navigator.serviceWorker.controller")
+            print("PASS failed model download is not advertised as offline ready")
+            page.close()
         browser.close()
     assert not errors, errors
     print("PASS no external requests or unhandled browser errors")
