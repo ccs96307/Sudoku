@@ -1,6 +1,6 @@
 # Still Sudoku · 封存及交接
 
-**發行識別**：1.0.0（Android versionCode 2），package `io.github.ccs96307.stillsudoku`，每日協定 `v1`，SQLite / IndexedDB schema 1。Android APK 和 AAB 由 `d559b971a04fbf0543dd1c3215a3e77795f962ac` 的乾淨 `flutter_app/` 封存建置；之後該目錄只更新說明文件。靜態網站直接取自同一交付版的 `web/`，不需雲端金鑰。
+**發行識別**：1.0.0（Android versionCode 2），package `io.github.ccs96307.stillsudoku`，每日協定 `v1`，SQLite / IndexedDB schema 1。Android APK 和 AAB 由 `d559b971a04fbf0543dd1c3215a3e77795f962ac` 的乾淨 `flutter_app/` 封存建置；後續該目錄只更新了說明文件與防止測試用 SQLite 混入 Release 的 Gradle 排除規則，沒有更動遊戲程式或資產。靜態網站直接取自同一交付版的 `web/`，不需雲端金鑰。
 
 ## 先做這三件事
 
@@ -60,7 +60,7 @@
 
 驗收工具鏈：Flutter 3.38.5、Dart 3.10.4、JDK 17、Android SDK 36、AGP 8.11.1、Gradle 8.14、Kotlin 2.4.0、Node 22.22.1、uv 0.13.10。執行遊戲不需這些工具；**在新機器建置**則需安裝 SDK、Gradle 與鎖定依賴，首次取得依賴可能需連線。
 
-先在正常工作目錄做 [完整驗收](VALIDATION.md)。最終打包用乾淨封存，避免 SQLite FFI 測試原生庫混入正式包；不要在打包副本先跑測試。以下由 Git 根目錄執行，若只有 source ZIP，改用未跑測試的解壓目錄：
+先在正常工作目錄做 [完整驗收](VALIDATION.md)。最終打包用乾淨封存，正式包使用 Android 平台 SQLite。Gradle 另在 release 變體排除測試用的獨立 `libsqlite3.so`，已用帶有測試殘留檔的目錄重建 APK、AAB 驗證。不要在打包副本先跑測試，也不要在測試後加 `--no-pub` 跳過發行依賴更新，以免誤用含有整合測試外掛的舊登錄檔。以下由 Git 根目錄執行，若只有 source ZIP，改用未跑測試的解壓目錄：
 
 ```bash
 set -e

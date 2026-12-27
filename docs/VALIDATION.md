@@ -14,7 +14,7 @@
 | 拍照 | 40 張原始印刷題測試照片，每份資料先量辨識再依真值修正。Android API 36 以相簿實際點按；Chromium、Firefox、WebKit 各自走 Web Worker、相同可編輯盤及 Solve。初始 **40/40 定位，36/40 零誤差，39/40 至多一格**。6 個錯格皆被標記；校正後 40/40 解答一致。 | `verification/ocr-*.log`、`ui-checks.log`；詳見 [掃描實測](SCANNING.md) |
 | 中斷與復原 | API 35 系統相機前景時終止背景遊戲，按快門確認後新程序取回、直接填盤。另測比對與取消裁切；API 36 重裁成功。API 24 待校正的漏字和標記重啟仍在、照片不存檔、可修改再 Solve。 | `verification/ui-checks.log` |
 | Web | Chromium 158.0.8127.88、Firefox 162.0.1、WebKit 27.2；模擬 GitHub Pages 的 `/Sudoku/` 子路徑。離線跨閏日 2028-02-29 → 03-01、恢復、完整通關、重開後復原解答及未改過的辨識提醒、手輸空盤／衝突／多解／無解、主題和語言、歷史分頁、同時分頁寫入、儲存失敗重試、模型下載中斷皆通過。Chromium 完全結束後關閉來源伺服器重開，仍能續玩、開新題。 | `verification/*-final.log`、`site.log` |
-| 發行檔 | APK v2 簽章、16 KiB ZIP 對齊、AAB 結構與簽章、三種 ABI 共 9 個原生函式庫逐一比對、ELF LOAD 對齊、模型同檔。沒有 INTERNET 權限或簽署私鑰。 | `verification/apksigner.log`、`zipalign.log`、`bundle-*.log`、`elf.log`、`permissions.log` |
+| 發行檔 | APK v2 簽章、16 KiB ZIP 對齊、AAB 結構與簽章、三種 ABI 共 9 個原生函式庫逐一比對、ELF LOAD 對齊、模型同檔。沒有 INTERNET 權限或簽署私鑰。另測在先前跑過測試、含獨立 SQLite 測試程式庫的工作目錄重建時，Release 會排除此庫。 | `verification/apksigner.log`、`zipalign.log`、`bundle-*.log`、`elf.log`、`permissions.log` |
 
 Web 額外以 image25 重現一個細節：揭答後重整再復原，原本未編輯的低信心標記會消失。已修正；重整後不在答案上顯示提醒，復原回原盤才顯示，並再重整一次確認狀態。
 

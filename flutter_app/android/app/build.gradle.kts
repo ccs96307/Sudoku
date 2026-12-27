@@ -57,6 +57,12 @@ android {
 // Keep the original development app and its local saves separate. A debug
 // install must never try to uninstall a production app signed by another key.
 androidComponents {
+    // sqflite uses Android's platform SQLite. The separate SQLite FFI
+    // dependency belongs to host tests only; stale native test outputs must
+    // not be packaged by a later release build in the same directory.
+    onVariants(selector().withBuildType("release")) {
+        it.packaging.jniLibs.excludes.add("**/libsqlite3.so")
+    }
     onVariants(selector().withBuildType("debug")) {
         it.applicationId.set("com.example.still_sudoku")
     }
