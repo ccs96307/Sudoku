@@ -45,3 +45,14 @@ SHA-256：訓練集 `125d5617be1d09f81e37c1b6e537b8707252d8c4824e2a63bc540dc4acf
 | image31 | r2c9 補 5 |
 | image1024 | 清除 r8c3 |
 | image1088 | 清除 r5c8、r6c4、r7c3 |
+
+### 網頁版
+
+網頁解題器共用 Dart 的 `geometry`、`features`、`classifier`、`reader` 和同一份權重，在 Worker 內處理。使用瀏覽器的解碼器（實際支援檔案格式依裝置而異），讀不到時提供四角拖曳重試。首次載入完整快取後，Chrome 在切斷網路的狀態下，40 張測試照片也有 36 張完全正確，錯格與上表一致；19 格需檢查。瀏覽器檔案選擇器是否可直接啟動鏡頭取決於裝置，仍可選取既有照片。
+
+從儲存庫根目錄執行（完整保留集，另需 Chrome 或 Chromium）：
+
+```bash
+uv run --no-project --with playwright python tools/web_acceptance.py --photos /tmp/still-photos/v2_test --batch --output /tmp/still-photos/report
+uv run --no-project tools/check_photos.py < /tmp/still-photos/report/browser-ocr.ndjson
+```

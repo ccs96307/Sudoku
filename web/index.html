@@ -66,6 +66,7 @@
         </select>
         <button class="new-game" id="new-game"><span data-i18n="newPuzzle">New puzzle</span> <span>↗</span></button>
         <button class="new-game" id="enter-puzzle" data-i18n="enterPuzzle" hidden></button>
+        <button class="new-game" id="scan" data-i18n="scan" hidden></button>
         <button class="new-game" id="calendar-button" hidden></button>
         <button class="icon-button heart" id="favorite" data-i18n-aria="favorite" aria-pressed="false">♡</button>
         <div class="timer" id="timer" aria-label="Elapsed time" data-i18n-aria="timer">00:00</div>
@@ -105,6 +106,10 @@
       </div>
       <label class="setting-check"><input id="rapid-entry" type="checkbox"><span><strong data-i18n="quickPlace">Quick place</strong><small data-i18n="quickPlaceHelp">Choose a number, then tap multiple squares to place it.</small></span></label>
       <p class="setting-caption" data-i18n="settingsCaption">Preview applies immediately. Cancel restores your saved palette.</p>
+      <p class="legend">OCR: Baptiste Wicht &amp; Jean Hennebert,
+        <a href="https://github.com/wichtounet/sudoku_dataset" target="_blank" rel="noopener noreferrer">Sudoku dataset</a> ·
+        <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>.
+        <span data-i18n="attribution"></span></p>
       <div class="settings-buttons"><button class="settings-cancel" value="cancel" data-i18n="cancel">Cancel</button><button class="new-game settings-done" value="confirm"><span data-i18n="confirm">Confirm</span> <span>✓</span></button></div>
     </form>
   </dialog>
@@ -148,6 +153,46 @@
       <button id="next-page" class="icon-button" data-i18n-aria="nextPage">›</button>
     </div>
   </dialog>
+  <dialog class="local-dialog" id="scanner" aria-labelledby="scan-title">
+    <div class="dialog-bar">
+      <h2 id="scan-title" data-i18n="scan"></h2>
+      <button class="dialog-close" data-close data-i18n-aria="close">×</button>
+    </div>
+    <p id="scan-message" role="status" aria-live="polite"></p>
+    <div id="scan-source">
+      <label class="new-game" tabindex="0" role="button">
+        <span data-i18n="camera"></span>
+        <input type="file" id="camera" accept="image/*" capture="environment" hidden>
+      </label>
+      <label class="new-game" tabindex="0" role="button">
+        <span data-i18n="choosePhoto"></span>
+        <input type="file" id="photo-file" accept="image/*" hidden>
+      </label>
+    </div>
+    <div id="scan-crop" hidden>
+      <canvas id="outline" data-i18n-aria="align"></canvas>
+      <div class="dialog-bar">
+        <button class="new-game" data-retry data-i18n="choosePhoto"></button>
+        <button class="new-game" id="crop-done" data-i18n="readClues"></button>
+      </div>
+    </div>
+    <div id="scan-review" hidden>
+      <canvas id="scan-image" data-i18n-aria="viewPhoto" hidden></canvas>
+      <div id="review-board"></div>
+      <div class="review-tools">
+        <button id="compare-photo" data-i18n="viewPhoto"></button>
+        <button id="crop-again" data-i18n="recrop"></button>
+        <button id="undo-scan" data-i18n="undo"></button>
+        <button id="erase-scan" data-i18n="erase"></button>
+      </div>
+      <div class="number-pad" id="brushes"></div>
+      <p class="legend" data-i18n="repairHelp"></p>
+      <div class="dialog-bar">
+        <button class="new-game" id="import-scan" data-i18n="import"></button>
+        <button class="new-game" id="solve-scan" data-i18n="solve"></button>
+      </div>
+    </div>
+  </dialog>
   <div class="toast" id="toast" role="status"></div>
   <div class="celebration" id="celebration" aria-hidden="true"></div>
   <script src="generator.js"></script>
@@ -155,5 +200,6 @@
   <script src="i18n.js"></script>
   <script src="app.js"></script>
   <script src="library.js"></script>
+  <script src="scan.js"></script>
 </body>
 </html>

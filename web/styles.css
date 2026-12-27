@@ -137,3 +137,34 @@ footer a {color:var(--muted)}
   .page-view {min-height:calc(100vh - 132px)}
   footer {margin-top:10px;padding-top:10px}
 }
+
+/* The scanner keeps all frames in memory; only confirmed clues are saved. */
+#scanner {width:min(490px,calc(100% - 16px));max-height:94dvh}
+#scan-message {color:var(--text);font-size:14px;line-height:1.55}
+#scan-source {display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#scan-source label {display:grid;place-items:center;cursor:pointer}
+#scan-image,#review-board {width:100%;aspect-ratio:1}
+#outline {width:auto;max-width:100%;max-height:56dvh;display:block;touch-action:none;margin:10px auto;cursor:crosshair}
+#review-board {display:grid;grid-template-columns:repeat(9,1fr);grid-template-rows:repeat(9,1fr);background:var(--line);gap:1px}
+#review-board button {padding:0;min-width:0;min-height:0;border:0;background:var(--panel2);font-size:clamp(16px,4vw,24px);font-weight:650}
+#review-board button:nth-child(9n+3),#review-board button:nth-child(9n+6) {border-right:2px solid var(--muted)}
+#review-board button:nth-child(n+19):nth-child(-n+27),#review-board button:nth-child(n+46):nth-child(-n+54) {border-bottom:2px solid var(--muted)}
+#review-board .bad {color:var(--error);background:var(--error-bg)}
+#review-board .uncertain {color:#362000;background:#ffe0a8}
+#review-board button:hover {outline:2px solid var(--accent);outline-offset:-3px}
+.review-tools {display:flex;justify-content:space-between;gap:4px;margin:6px 0}
+.review-tools button {padding:6px 3px;min-height:40px;border:0;background:none;color:var(--accent);font-size:13px}
+.review-tools [aria-pressed=true] {background:var(--accent);color:var(--accent-ink);border-radius:8px}
+#scanner .legend {margin-top:10px}
+#scanner .dialog-bar:last-child {margin:12px 0 0}
+#scanner .dialog-bar:last-child button {flex:1}
+#scanner .dialog-bar:last-child button:first-child,#scan-source label:last-child {background:var(--panel2);color:var(--text);border:1px solid var(--line)}
+#scanner .number-pad {gap:3px}
+#scanner .number-pad button {padding:0;font-size:17px;border-radius:8px;height:40px}
+@media (max-width:380px) {
+  #scanner {padding:12px}
+  #scanner .new-game {padding:0 6px;font-size:12px}
+  .review-tools button {font-size:11px}
+}
+
+.legend a {color:var(--accent);overflow-wrap:anywhere}

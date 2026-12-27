@@ -85,6 +85,7 @@ function updatePage() {
   $('#difficulty').hidden = !practice;
   $('#new-game').hidden = !practice;
   $('#enter-puzzle').hidden = !solver;
+  $('#scan').hidden = !solver;
   $('#calendar-button').hidden = !daily;
   $('#hint').hidden = solver;
   $('.actions').classList.toggle('solver', solver);

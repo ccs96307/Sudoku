@@ -219,9 +219,95 @@ def offline_play(browser, url, args, errors):
         assert page.locator("#solve").bounding_box()["x"] >= 0
         if width in (390, 1440):
             shoot(page, args.output, f"web-practice-{width}")
+    if args.photos:
+        test_scan(page, args.photos, args.output)
+        if args.batch:
+            batch_scan(page, args.photos, args.output)
     print("PASS preferences, preview/cancel, bilingual reload and 6 viewport sizes")
     ctx.close()
     return practice
+
+
+def batch_scan(page, folder, output):
+    """Measure the production decoder and Worker, not just the VM pipeline."""
+    records = []
+    for file in sorted(folder.glob("*.jpg")):
+        page.locator("#scan").click()
+        page.locator("#photo-file").set_input_files(file)
+        page.wait_for_function("""!document.querySelector('#scan-review').hidden ||
+            !document.querySelector('#scan-crop').hidden ||
+            document.querySelector('#scan-message').textContent===t('scanError')""")
+        expected = "".join(" ".join(
+            file.with_suffix(".dat").read_text().splitlines()[2:]).split())
+        row = {"file": file.name, "expected": expected, "digits": None}
+        if page.locator("#scan-review").is_visible():
+            row.update(page.evaluate("""() => {
+              const cells = [...document.querySelectorAll('#review-board button')];
+              const errors = name => cells.flatMap((c,i)=>c.classList.contains(name)?[i]:[]);
+              return {
+                digits: cells.map(c=>Number(c.textContent)||0).join(''),
+                uncertain: errors('uncertain'), conflicts: errors('bad')
+              };
+            }"""))
+        records.append(row)
+        page.locator("#scanner [data-close]").click()
+    if output:
+        (output / "browser-ocr.ndjson").write_text(
+            "".join(json.dumps(r) + "\n" for r in records))
+    exact = sum(r["expected"] == r["digits"] for r in records)
+    located = sum(bool(r["digits"]) for r in records)
+    print(f"Web OCR: {located}/{len(records)} located, {exact} exact")
+    assert len(records) == 40 and located >= 39 and exact >= 32
+
+
+def test_scan(page, folder, output):
+    """Run the real worker on a paper photograph with networking disabled."""
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.locator('[data-page="solve"]').click()
+    previous = snapshot(page)
+    page.locator("#scan").click()
+    page.locator("#photo-file").set_input_files(folder / "image25.jpg")
+    expect(page.locator("#scan-review")).to_be_visible()
+    page.locator("#compare-photo").click()
+    expect(page.locator("#scan-image")).to_be_visible()
+    page.locator("#compare-photo").click()
+    page.locator("#crop-again").click()
+    expect(page.locator("#outline")).to_be_visible()
+    page.locator("#crop-done").click()
+    expect(page.locator("#scan-review")).to_be_visible()
+    page.locator("#scanner [data-close]").click()
+    assert snapshot(page)["id"] == previous["id"]
+    page.locator("#scan").click()
+    page.locator("#camera").set_input_files(folder / "image25.jpg")
+    expect(page.locator("#review-board button")).to_have_count(81)
+    expected = "".join(" ".join(
+        (folder / "image25.dat").read_text().splitlines()[2:]).split())
+    values = page.locator("#review-board button").all_text_contents()
+    wrong = [i for i, n in enumerate(values)
+             if (n if n.isdigit() else "0") != expected[i]]
+    assert len(wrong) <= 2, wrong
+    for index in wrong:
+        number = int(expected[index])
+        if number:
+            page.locator("#brushes button").nth(number - 1).click()
+        else:
+            page.locator("#erase-scan").click()
+        page.locator("#review-board button").nth(index).click()
+    page.locator("#erase-scan").click()
+    page.locator("#review-board button").first.click()
+    page.locator("#undo-scan").click()
+    shoot(page, output, "web-scan")
+    page.locator("#solve-scan").click()
+    page.wait_for_function("state.kind === 'photo' && isSolved()")
+    solved = snapshot(page)
+    assert solved["kind"] == "photo" and solved["status"] == "revealed"
+    assert "".join(map(str, sum(solved["original"], []))) == expected
+    page.reload()
+    wait_for_game(page)
+    page.locator("#undo").click()
+    assert snapshot(page)["grid"] == solved["original"]
+    print("PASS offline Web Worker: photo, corners, cancel, compare, "
+          f"correct {len(wrong)} cells, solve, reload and undo")
 
 
 def migration(browser, url, practice, errors):
@@ -248,6 +334,9 @@ def migration(browser, url, practice, errors):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=pathlib.Path)
+    parser.add_argument("--batch", action="store_true")
+    parser.add_argument("--photos", type=pathlib.Path,
+                        help="Extracted V2 test folder, see docs/SCANNING.md")
     parser.add_argument("--chrome", default=shutil.which("google-chrome") or
                         shutil.which("chromium"))
     args = parser.parse_args()

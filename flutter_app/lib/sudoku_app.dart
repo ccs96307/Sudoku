@@ -1673,15 +1673,18 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                     },
                   ),
                   const SizedBox(height: 16),
-                  SelectableText(
+                  Text(
                     t(
-                          'Offline OCR model trained on the Sudoku dataset by Baptiste Wicht and Jean Hennebert. '
-                              'Adapted cells and weights, CC BY 4.0.\n',
-                          '離線辨識模型以 Baptiste Wicht 與 Jean Hennebert 的 Sudoku 資料集訓練，'
-                              '格子特徵及模型權重為改作，CC BY 4.0。\n',
-                        ) +
-                        'https://github.com/wichtounet/sudoku_dataset\n'
-                            'https://creativecommons.org/licenses/by/4.0/',
+                      'Offline OCR model trained on the Sudoku dataset by Baptiste Wicht and Jean Hennebert. '
+                          'Adapted cells and weights, CC BY 4.0.\n',
+                      '離線辨識模型以 Baptiste Wicht 與 Jean Hennebert 的 Sudoku 資料集訓練，'
+                          '格子特徵及模型權重為改作，CC BY 4.0。\n',
+                    ),
+                    style: TextStyle(color: _palette.muted, fontSize: 12),
+                  ),
+                  SelectableText(
+                    'https://github.com/wichtounet/sudoku_dataset\n'
+                    'https://creativecommons.org/licenses/by/4.0/',
                     style: TextStyle(color: _palette.muted, fontSize: 12),
                   ),
                 ],

@@ -55,6 +55,7 @@ const messages = {
     "solvedUndo": "Solved. Use Undo to restore your board.",
     "revealToast": "Solution revealed",
     "settingsSaved": "Settings saved.",
+    "attribution": "Adapted cells and trained weights.",
     "pageTitle": "Still Sudoku",
     "description": "Daily puzzles, unlimited practice and a printed Sudoku solver. Play offline.",
     "navigation": "Game modes",
@@ -108,7 +109,22 @@ const messages = {
     "hintUsed": "Hint {n} · One square filled.",
     "complete": "Puzzle complete.",
     "completeToast": "Puzzle complete",
-    "privacy": "Privacy"
+    "privacy": "Privacy",
+    "scan": "Scan photo",
+    "camera": "Take a photo",
+    "choosePhoto": "Choose a photo",
+    "align": "Drag the four markers onto the grid corners.",
+    "readClues": "Read clues",
+    "viewPhoto": "View photo",
+    "editClues": "Edit clues",
+    "recrop": "Corners",
+    "repairHelp": "Choose a number or Erase, then tap a cell.",
+    "import": "Use clues",
+    "photoHelp": "Include all four corners of a printed puzzle. Photos are processed on this device.",
+    "scanBusy": "Reading printed clues…",
+    "scanError": "Cannot read this image. Try another JPEG or PNG up to 32 MiB.",
+    "checkCells": "Compare with the photo · {n} cells marked for review.",
+    "checkPhoto": "Compare all the clues with the photo."
   },
   "zh": {
     "home": "數獨首頁",
@@ -164,6 +180,7 @@ const messages = {
     "solvedUndo": "已解題。按「復原」可回到原本進度。",
     "revealToast": "已顯示答案",
     "settingsSaved": "設定已儲存。",
+    "attribution": "數字特徵及模型權重為改作。",
     "pageTitle": "Still Sudoku 數獨",
     "description": "每日一題、無限練習和紙本數獨解題器，離線也能玩。",
     "navigation": "遊戲模式",
@@ -217,7 +234,22 @@ const messages = {
     "hintUsed": "已使用 {n} 次提示，填入一格。",
     "complete": "解題完成。",
     "completeToast": "解題完成",
-    "privacy": "隱私權"
+    "privacy": "隱私權",
+    "scan": "拍照辨識",
+    "camera": "拍攝題目",
+    "choosePhoto": "選擇照片",
+    "align": "拖曳四個標記，對齊棋盤四角。",
+    "readClues": "辨識題目",
+    "viewPhoto": "對照原圖",
+    "editClues": "繼續校正",
+    "recrop": "調整四角",
+    "repairHelp": "選擇數字或清除，再點格子即可修改。",
+    "import": "載入題目",
+    "photoHelp": "拍下完整印刷棋盤與四角。照片只在本機處理。",
+    "scanBusy": "正在辨識題目…",
+    "scanError": "無法讀取，請選擇 32 MiB 以下的 JPEG 或 PNG。",
+    "checkCells": "請對照原圖，檢查標記的 {n} 格。",
+    "checkPhoto": "請對照原圖確認所有題目數字。"
   }
 };
 let language = navigator.language?.toLowerCase().startsWith('zh') ? 'zh' : 'en';
