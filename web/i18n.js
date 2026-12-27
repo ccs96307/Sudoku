@@ -3,6 +3,7 @@
 const messages = {
   "en": {
     "privacy": "Privacy policy",
+    "notices": "Licenses",
     "home": "Sudoku home",
     "switchLanguage": "Switch language",
     "openSettings": "Open settings",
@@ -129,6 +130,7 @@ const messages = {
   },
   "zh": {
     "privacy": "隱私權政策",
+    "notices": "第三方授權",
     "home": "數獨首頁",
     "switchLanguage": "切換語言",
     "openSettings": "開啟設定",

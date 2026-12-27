@@ -1,8 +1,8 @@
 'use strict';
 
-const CACHE = 'still-sudoku-offline-v1.0.0-6';
+const CACHE = 'still-sudoku-offline-v1.0.0-7';
 const SHELL = ['./', './index.html', './privacy.html', './manifest.webmanifest', './favicon.svg',
-  './icon-192.png', './icon-512.png',
+  './icon-192.png', './icon-512.png', './notices.txt',
   './styles.css', './i18n.js', './generator.js', './app.js', './storage.js',
   './library.js', './scan.js', './scan-worker.js', './recognizer.js', './digits.bin'];
 

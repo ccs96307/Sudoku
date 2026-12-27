@@ -117,6 +117,10 @@ def offline_play(browser, url, args, errors):
         "data-i18n", "offlineReady"
     )
     assert practice["kind"] == "practice"
+    notices = page.evaluate(
+        "fetch('./notices.txt').then(response => response.text())"
+    )
+    assert "CC BY 4.0" in notices and "Dart project authors" in notices
     assert page.evaluate("""async () => {
       const manifest = await (await fetch('./manifest.webmanifest')).json();
       for (const asset of manifest.icons) {
@@ -248,7 +252,29 @@ def offline_play(browser, url, args, errors):
     page.locator("#undo").click()
     assert snapshot(page)["grid"] == february["givens"]
     assert snapshot(page)["id"] == blank["id"]
+    # Any alternative legal digit on this unique puzzle is a contradiction,
+    # even if there is no immediate duplicate in a row, column or box.
+    bad_move = page.evaluate(
+        """solution => {
+        for (let i=0; i<81; i++) {
+          const other = optionsAt(state.grid, i).find(d => d !== solution[i]);
+          if (other) return [i,other];
+        }
+    }""",
+        sum(february["solution"], []),
+    )
+    page.locator(".cell").nth(bad_move[0]).click()
+    page.keyboard.press(str(bad_move[1]))
+    assert page.evaluate("valid(state.grid)")
+    page.locator("#solve").click()
+    expect(page.locator("#status")).to_have_text(
+        page.evaluate("t('manualNoSolution')")
+    )
+    assert snapshot(page)["status"] == "playing"
+    page.locator("#undo").click()
+    assert snapshot(page)["grid"] == february["givens"]
     assert snapshot(page)["customPuzzle"]
+    print("PASS empty, conflicting, multi-solution and impossible solver input")
     page.locator('[data-page="practice"]').click()
     wait_for_game(page)
     for level in ("easy", "medium", "hard", "expert"):
