@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,10 +8,19 @@ import 'package:image_cropper/image_cropper.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'cloud_service.dart';
+import 'storage/game_record.dart';
+import 'storage/game_store.dart';
+import 'ui/calendar_sheet.dart';
+import 'ui/labels.dart';
+import 'ui/library_sheet.dart';
 import 'puzzle_scanner.dart';
 import 'sudoku_engine.dart';
 import 'theme_palette.dart';
+
+GeneratedPuzzle _generate(({String? day, String level}) request) =>
+    request.day == null
+    ? generatePuzzle(request.level)
+    : dailyPuzzle(request.day!, request.level);
 
 class SudokuApp extends StatelessWidget {
   const SudokuApp({super.key});
@@ -38,13 +46,15 @@ class _Snapshot {
 }
 
 class SudokuHome extends StatefulWidget {
-  const SudokuHome({super.key});
+  const SudokuHome({this.store, this.now, super.key});
+  final GameStore? store;
+  final DateTime Function()? now;
 
   @override
   State<SudokuHome> createState() => _SudokuHomeState();
 }
 
-class _SudokuHomeState extends State<SudokuHome> {
+class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
   static const _storageKey = 'still_sudoku_state_v1';
   final _prefs = SharedPreferencesAsync();
   final _focusNode = FocusNode();
@@ -65,270 +75,331 @@ class _SudokuHomeState extends State<SudokuHome> {
   bool _busy = false;
   bool _loaded = false;
   Timer? _timer;
-  StreamSubscription<User?>? _authSubscription;
+  GameStore? _store;
+  GameInfo? _info;
+  bool _favorite = false;
+  bool _foreground = true;
+  bool _modal = false;
+  bool _saveFailed = false;
+  bool _startupFailed = false;
+  bool _usedSolve = false;
+  bool _zh =
+      WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'zh';
+  int _hintsUsed = 0;
+  int? _completedAt;
+  Map<String, dynamic>? _beforeReveal;
   Future<void> _saveQueue = Future<void>.value();
   String? _message;
-  String? _dailyDate;
-  int _hintsUsed = 0;
-  bool _usedSolve = false;
-  int _savedAt = 0;
-  User? _user;
-  bool _cloudReady = false;
-  String? _cloudError;
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_restore());
-    unawaited(_initializeCloud());
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted || !_loaded || _isSolved) return;
-      setState(() => _seconds++);
-      if (_seconds % 5 == 0) unawaited(_save());
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    unawaited(_authSubscription?.cancel());
-    _focusNode.dispose();
-    super.dispose();
-  }
-
-  Future<void> _initializeCloud() async {
-    final cloud = CloudService.instance;
-    await cloud.initialize();
-    if (!mounted) return;
-    setState(() {
-      _cloudReady = cloud.ready;
-      _cloudError = cloud.setupError;
-      _user = cloud.currentUser;
-    });
-    _authSubscription = cloud.authChanges.listen((user) {
-      if (!mounted) return;
-      setState(() => _user = user);
-      if (user != null) unawaited(_restoreCloudGame());
-    });
-  }
-
+  late String _today;
+  DateTime _now() => widget.now?.call() ?? DateTime.now();
+  Labels get t => Labels(_zh);
   bool get _isSolved =>
       !_customPuzzle &&
-      _grid.every((row) => row.every((value) => value != 0)) &&
+      _info != null &&
+      _grid.every((r) => !r.contains(0)) &&
       _grid.asMap().entries.every(
         (row) => row.value.asMap().entries.every(
           (cell) => cell.value == _solution[row.key][cell.key],
         ),
       );
+  bool get _canPlay => _loaded && !_busy && !_modal && _info != null;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _today = civilDate(_now());
+    unawaited(_restore());
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || !_foreground) return;
+      _checkDate();
+      if (!_canPlay || _isSolved) return;
+      setState(() => _seconds++);
+      if (_seconds % 5 == 0) unawaited(_save());
+    });
+  }
+
+  void _checkDate() {
+    final today = civilDate(_now());
+    if (today != _today) setState(() => _today = today);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    if (_foreground) {
+      _checkDate();
+    } else if (_canPlay) {
+      unawaited(_save());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
+    if (_canPlay) unawaited(_save());
+    if (widget.store == null) {
+      final db = _store;
+      if (db != null) unawaited(_saveQueue.then((_) => db.close()));
+    }
+    _focusNode.dispose();
+    super.dispose();
+  }
 
   Future<void> _restore() async {
     try {
-      final raw = await _prefs.getString(_storageKey);
-      if (raw != null) {
-        final data = jsonDecode(raw) as Map<String, dynamic>;
-        final grid = _decodeGrid(data['grid']);
-        final givens = _decodeGrid(data['givens']);
-        final solution = _decodeGrid(data['solution']);
-        if (grid != null &&
-            givens != null &&
-            solution != null &&
-            _hasGridShape(grid) &&
-            isValidGrid(givens) &&
-            isValidGrid(solution)) {
-          _grid = grid;
-          _givens = givens;
-          _solution = solution;
-          _seconds = (data['seconds'] as num?)?.toInt() ?? 0;
-          _selected =
-              (data['selected'] as num?)?.toInt().clamp(0, 80).toInt() ?? 40;
-          _difficulty = data['difficulty'] as String? ?? 'medium';
+      final db = widget.store ?? _store ?? await GameStore.open();
+      if (!mounted) {
+        if (widget.store == null) await db.close();
+        return;
+      }
+      _store = db;
+      if (await db.setting('migrated') == null) {
+        await db.migrate(
+          widget.store == null ? await _prefs.getString(_storageKey) : null,
+        );
+      }
+      final settings = await db.setting('preferences');
+      if (settings != null) {
+        try {
+          final values = jsonDecode(settings) as Map<String, dynamic>;
           _palette = SudokuPalette.byId(
-            data['theme'] as String? ?? 'midnight-garden',
+            values['theme'] as String? ?? 'midnight-garden',
           );
-          _rapidEntry = data['rapidEntry'] as bool? ?? true;
-          _dailyDate = data['dailyDate'] as String?;
-          _hintsUsed = (data['hintsUsed'] as num?)?.toInt() ?? 0;
-          _usedSolve = data['usedSolve'] as bool? ?? false;
-          _customPuzzle = data['customPuzzle'] as bool? ?? false;
-          _savedAt = (data['savedAt'] as num?)?.toInt() ?? 0;
-          final storedNotes = data['notes'];
-          if (storedNotes is List && storedNotes.length == 81) {
-            _notes = storedNotes
-                .map(
-                  (values) => (values as List)
-                      .whereType<num>()
-                      .map((value) => value.toInt())
-                      .toSet(),
-                )
-                .toList();
-          }
+          _rapidEntry = values['rapidEntry'] != false;
+          _zh = values['zh'] as bool? ?? _zh;
+        } on Object {
+          // An unreadable preference should not invalidate a playable puzzle.
         }
       }
-    } catch (_) {
-      // A corrupt save should start a fresh game rather than block the app.
-    }
-    if (!mounted) return;
-    setState(() => _loaded = true);
-    if (!_customPuzzle &&
-        _solution.every((row) => row.every((value) => value == 0))) {
-      await _newGame();
+      GameRecord? current;
+      try {
+        current = await db.active();
+      } on FormatException {
+        _message = t.loadError;
+      }
+      if (!mounted) return;
+      if (current != null) {
+        _adopt(current);
+      } else {
+        await _openGenerated(_difficulty);
+      }
+      if (mounted) setState(() => _loaded = true);
+    } on Object {
+      if (mounted) setState(() => _startupFailed = true);
     }
   }
 
-  SudokuGrid? _decodeGrid(dynamic value) {
-    if (value is! List || value.length != 9) return null;
+  Future<void> _savePreferences() async {
     try {
-      final grid = value
-          .map(
-            (row) =>
-                (row as List).map((cell) => (cell as num).toInt()).toList(),
-          )
-          .toList();
-      return _hasGridShape(grid) ? grid : null;
-    } catch (_) {
-      return null;
+      await _store!.putSetting(
+        'preferences',
+        jsonEncode({
+          'theme': _palette.id,
+          'rapidEntry': _rapidEntry,
+          'zh': _zh,
+        }),
+      );
+    } on Object {
+      if (mounted) setState(() => _message = t.saveError);
     }
   }
 
-  bool _hasGridShape(SudokuGrid grid) =>
-      grid.length == 9 &&
-      grid.every(
-        (row) =>
-            row.length == 9 && row.every((value) => value >= 0 && value <= 9),
-      );
+  GameRecord _record() => GameRecord(
+    info: _info!,
+    grid: copyGrid(_grid),
+    givens: copyGrid(_givens),
+    solution: copyGrid(_solution),
+    notes: [for (final marks in _notes) Set.of(marks)],
+    updated: _now().millisecondsSinceEpoch,
+    seconds: _seconds,
+    selected: _selected,
+    pencil: _pencil,
+    favorite: _favorite,
+    draft: _customPuzzle,
+    hints: _hintsUsed,
+    revealed: _usedSolve,
+    completedAt: _completedAt,
+    beforeReveal: _beforeReveal,
+  );
 
   Future<void> _save() {
-    _savedAt = DateTime.now().millisecondsSinceEpoch;
-    final state = {
-      'grid': _grid,
-      'givens': _givens,
-      'solution': _solution,
-      'notes': _notes.map((values) => values.toList()).toList(),
-      'seconds': _seconds,
-      'selected': _selected,
-      'difficulty': _difficulty,
-      'theme': _palette.id,
-      'rapidEntry': _rapidEntry,
-      'dailyDate': _dailyDate,
-      'hintsUsed': _hintsUsed,
-      'usedSolve': _usedSolve,
-      'customPuzzle': _customPuzzle,
-      'savedAt': _savedAt,
-    };
-    final data = jsonEncode(state);
-    _saveQueue = _saveQueue.then((_) => _prefs.setString(_storageKey, data));
-    if (!_customPuzzle) CloudService.instance.scheduleGameSync(state);
+    if (_info == null || _store == null) return _saveQueue;
+    final record = _record();
+    _saveQueue = _saveQueue
+        .then((_) => _store!.save(record))
+        .then((_) {
+          if (mounted && _saveFailed) setState(() => _saveFailed = false);
+        })
+        .catchError((Object error) {
+          if (mounted) setState(() => _saveFailed = true);
+        });
     return _saveQueue;
   }
 
-  Future<void> _restoreCloudGame() async {
-    try {
-      if (_customPuzzle) return;
-      final saved = await CloudService.instance.getSavedGame();
-      if (!mounted || saved == null) return;
-      final grid = _decodeGrid(saved['grid']);
-      final givens = _decodeGrid(saved['givens']);
-      final solution = _decodeGrid(saved['solution']);
-      final savedAt = (saved['savedAt'] as num?)?.toInt() ?? 0;
-      if (grid == null ||
-          givens == null ||
-          solution == null ||
-          !isValidGrid(givens) ||
-          !isValidGrid(solution) ||
-          savedAt <= _savedAt ||
-          solution.any((row) => row.contains(0))) {
-        if (savedAt < _savedAt) unawaited(_save());
-        return;
-      }
-      setState(() {
-        _grid = grid;
-        _givens = givens;
-        _solution = solution;
-        _seconds = (saved['seconds'] as num?)?.toInt() ?? 0;
-        _selected =
-            (saved['selected'] as num?)?.toInt().clamp(0, 80).toInt() ?? 40;
-        _difficulty = saved['difficulty'] as String? ?? 'medium';
-        _palette = SudokuPalette.byId(
-          saved['theme'] as String? ?? 'midnight-garden',
-        );
-        _rapidEntry = saved['rapidEntry'] as bool? ?? true;
-        _dailyDate = saved['dailyDate'] as String?;
-        _hintsUsed = (saved['hintsUsed'] as num?)?.toInt() ?? 0;
-        _usedSolve = saved['usedSolve'] as bool? ?? false;
-        _savedAt = savedAt;
-        final notes = saved['notes'];
-        if (notes is List && notes.length == 81) {
-          _notes = notes
-              .map(
-                (items) => (items as List)
-                    .whereType<num>()
-                    .map((value) => value.toInt())
-                    .toSet(),
-              )
-              .toList();
-        }
-        _message = 'Your latest cloud game is ready.';
-      });
-      await _save();
-    } catch (error) {
-      if (mounted) {
-        setState(() => _message = 'Could not restore cloud game: $error');
-      }
-    }
+  void _adopt(GameRecord game, {String? message}) {
+    setState(() {
+      _info = game.info;
+      _grid = copyGrid(game.grid);
+      _givens = copyGrid(game.givens);
+      _solution = copyGrid(game.solution);
+      _customPuzzle = game.draft;
+      _notes = game.notes;
+      _history.clear();
+      _seconds = game.seconds;
+      _selected = game.selected;
+      _pencil = game.pencil;
+      _armedDigit = null;
+      _favorite = game.favorite;
+      _usedSolve = game.revealed;
+      _hintsUsed = game.hints;
+      _completedAt = game.completedAt;
+      _beforeReveal = game.beforeReveal;
+      if (levels.contains(game.info.level)) _difficulty = game.info.level;
+      _message =
+          message ??
+          (_isSolved ? (_usedSolve ? t.solved : t.completed) : t.saved);
+    });
   }
 
-  Future<void> _newGame() async {
+  Future<void> _switchGame(
+    Future<GameRecord> Function() prepare, {
+    String? message,
+  }) async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      final generated = await compute(generatePuzzleForIsolate, _difficulty);
+      if (_info != null) {
+        await _save();
+        if (!mounted || _saveFailed) return;
+      }
+      final game = await prepare();
       if (!mounted) return;
-      setState(() {
-        _grid = copyGrid(generated.puzzle);
-        _givens = copyGrid(generated.puzzle);
-        _solution = copyGrid(generated.solution);
-        _customPuzzle = false;
-        _notes = List.generate(81, (_) => <int>{});
-        _history.clear();
-        _seconds = 0;
-        _selected = 40;
-        _dailyDate = null;
-        _hintsUsed = 0;
-        _usedSolve = false;
-        _armedDigit = null;
-        _busy = false;
-        _message = 'A fresh grid, just for you.';
-      });
-      await _save();
-    } catch (error) {
+      await _store!.save(game);
+      if (mounted) _adopt(game, message: message);
+    } on Object {
       if (mounted) {
         setState(() {
-          _busy = false;
-          _message = 'Could not create a puzzle: $error';
+          _message = t.loadError;
+          _startupFailed = _info == null;
         });
       }
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
-  void _startCustomPuzzle() {
-    if (_busy) return;
-    setState(() {
-      _grid = List.generate(9, (_) => List.filled(9, 0));
-      _givens = copyGrid(_grid);
-      _solution = copyGrid(_grid);
-      _notes = List.generate(81, (_) => <int>{});
-      _history.clear();
-      _selected = 40;
-      _seconds = 0;
-      _dailyDate = null;
-      _hintsUsed = 0;
-      _usedSolve = false;
-      _armedDigit = null;
-      _pencil = false;
-      _customPuzzle = true;
-      _message = 'Blank board ready. Enter clues, then tap Solve.';
+  Future<GameRecord> _generated(String level, {String? day}) async {
+    if (day != null) {
+      final saved = await _store!.daily(day, level);
+      if (saved != null) return saved;
+    }
+    final generated = await compute(_generate, (day: day, level: level));
+    return GameRecord(
+      info: GameInfo.generated(generated, day: day),
+      grid: copyGrid(generated.puzzle),
+      givens: generated.puzzle,
+      solution: generated.solution,
+      notes: emptyNotes(),
+      updated: _now().millisecondsSinceEpoch,
+      selected: generated.puzzle.expand((r) => r).toList().indexOf(0),
+    );
+  }
+
+  Future<void> _openGenerated(String level, {String? day}) => _switchGame(
+    () => _generated(level, day: day),
+    message: day == null ? t('A fresh grid, just for you.', '新的一局，慢慢來。') : null,
+  );
+
+  GameRecord _custom([SudokuGrid? clues]) => GameRecord(
+    info: GameInfo.custom(clues),
+    grid: copyGrid(clues ?? blankGrid()),
+    givens: blankGrid(),
+    solution: blankGrid(),
+    notes: emptyNotes(),
+    draft: true,
+    updated: _now().millisecondsSinceEpoch,
+    selected: 0,
+  );
+
+  Future<void> _startCustomPuzzle() =>
+      _switchGame(() async => _custom(), message: t.blank);
+
+  Future<void> _resumeMode(bool solver) async {
+    if (!_canPlay) return;
+    if (solver && _info!.solver) return;
+    if (!solver && _info!.kind == GameKind.practice) {
+      await _showDifficulty();
+      return;
+    }
+    await _switchGame(() async {
+      final last = await _store!.lastMode(solver: solver);
+      if (last != null) return last;
+      if (solver) return _custom();
+      return _generated(_difficulty);
     });
-    unawaited(_save());
+  }
+
+  Future<T?> _sheet<T>(Widget child, {bool tall = false}) async {
+    if (!_canPlay) return null;
+    _modal = true;
+    try {
+      await _save();
+      if (!mounted || _saveFailed) return null;
+      return await showModalBottomSheet<T>(
+        context: context,
+        useSafeArea: true,
+        showDragHandle: true,
+        isScrollControlled: true,
+        backgroundColor: _palette.panel,
+        constraints: const BoxConstraints(maxWidth: 540),
+        builder: (context) => Theme(
+          data: _theme,
+          child: SafeArea(
+            top: false,
+            child: tall
+                ? SizedBox(
+                    height: MediaQuery.sizeOf(context).height * .76,
+                    child: child,
+                  )
+                : child,
+          ),
+        ),
+      );
+    } finally {
+      _modal = false;
+    }
+  }
+
+  Future<void> _calendar() async {
+    final choice = await _sheet<DailyChoice>(
+      CalendarSheet(
+        store: _store!,
+        labels: t,
+        now: _now,
+        initialDay: _info?.day,
+        initialLevel: _difficulty,
+      ),
+    );
+    if (mounted &&
+        choice != null &&
+        choice.day.compareTo(civilDate(_now())) <= 0) {
+      await _openGenerated(choice.level, day: choice.day);
+    }
+  }
+
+  Future<void> _library() async {
+    final id = await _sheet<String>(
+      LibrarySheet(store: _store!, labels: t),
+      tall: true,
+    );
+    if (!mounted || id == null) return;
+    await _switchGame(() async {
+      final record = await _store!.byId(id);
+      if (record == null) throw const FormatException('Missing game.');
+      return record;
+    });
   }
 
   Future<void> _scanPuzzle() async {
@@ -394,25 +465,10 @@ class _SudokuHomeState extends State<SudokuHome> {
         builder: (_) => PuzzleScanReview(initialGrid: scannedGrid),
       );
       if (!mounted || confirmedGrid == null) return;
-      setState(() {
-        _grid = copyGrid(confirmedGrid);
-        _givens = copyGrid(confirmedGrid);
-        _solution = List.generate(9, (_) => List.filled(9, 0));
-        _notes = List.generate(81, (_) => <int>{});
-        _history.clear();
-        _selected = 40;
-        _seconds = 0;
-        _dailyDate = null;
-        _hintsUsed = 0;
-        _usedSolve = false;
-        _armedDigit = null;
-        _pencil = false;
-        _customPuzzle = true;
-        _message = isValidGrid(confirmedGrid)
-            ? 'Scanned ${confirmedGrid.expand((row) => row).where((v) => v != 0).length} clues. Tap Solve to check and solve.'
-            : 'Check the highlighted conflicts, then correct the scanned clues.';
-      });
-      await _save();
+      await _switchGame(
+        () async => _custom(confirmedGrid),
+        message: isValidGrid(confirmedGrid) ? t.blank : t.check,
+      );
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -462,46 +518,71 @@ class _SudokuHomeState extends State<SudokuHome> {
   }
 
   void _undo() {
-    if (_history.isEmpty) return;
-    final snapshot = _history.removeLast();
-    setState(() {
-      _grid = copyGrid(snapshot.grid);
-      _givens = copyGrid(snapshot.givens);
-      _solution = copyGrid(snapshot.solution);
-      _notes = snapshot.notes;
-      _customPuzzle = snapshot.customPuzzle;
-      _message = 'Last move undone.';
-    });
+    if (!_canPlay) return;
+    if (_usedSolve && _beforeReveal != null) {
+      final old = _beforeReveal!;
+      setState(() {
+        _grid = GameRecord.decodeGrid(old['grid']);
+        _notes = GameRecord.decodeNotes(old['notes']);
+        if (_info!.solver) {
+          _customPuzzle = true;
+          _givens = blankGrid();
+          _solution = blankGrid();
+        }
+        _usedSolve = false;
+        _beforeReveal = null;
+        _completedAt = null;
+        _message = t('Last move undone.', '已復原上一步。');
+      });
+    } else {
+      if (_history.isEmpty) return;
+      final snapshot = _history.removeLast();
+      setState(() {
+        _grid = copyGrid(snapshot.grid);
+        _givens = copyGrid(snapshot.givens);
+        _solution = copyGrid(snapshot.solution);
+        _notes = snapshot.notes;
+        _customPuzzle = snapshot.customPuzzle;
+        _completedAt = null;
+        _message = t('Last move undone.', '已復原上一步。');
+      });
+    }
     unawaited(_save());
   }
 
   void _enter(int digit) {
+    if (!_canPlay || _isSolved) return;
     final row = _selected ~/ 9;
     final column = _selected % 9;
-    if (_givens[row][column] != 0 || _isSolved) return;
+    if (_givens[row][column] != 0 || (_pencil && _grid[row][column] != 0)) {
+      return;
+    }
     _remember();
     setState(() {
       if (_pencil) {
         final marks = _notes[_selected];
         if (!marks.add(digit)) marks.remove(digit);
-      } else {
-        _grid[row][column] = digit;
-        _notes[_selected].clear();
+        return;
       }
-      _message = _customPuzzle
-          ? isValidGrid(_grid)
-                ? 'Puzzle clue added.'
-                : 'This clue conflicts with another clue.'
-          : _grid[row][column] != 0 &&
-                _grid[row][column] != _solution[row][column]
-          ? 'That number conflicts with the solution.'
-          : 'Nice move.';
+      _grid[row][column] = digit;
+      _notes[_selected].clear();
+      if (_isSolved) {
+        _completedAt = _now().millisecondsSinceEpoch;
+        _armedDigit = null;
+        _message = '${t.completed} · $_time';
+      } else if (_customPuzzle) {
+        _message = isValidGrid(_grid) ? t.blank : t.check;
+      } else {
+        _message = digit != _solution[row][column]
+            ? t('Check this number.', '請檢查這個數字。')
+            : null;
+      }
     });
     unawaited(_save());
-    if (!_pencil && _isSolved) unawaited(_submitDailyRun());
   }
 
   void _erase() {
+    if (!_canPlay || _isSolved) return;
     final row = _selected ~/ 9;
     final column = _selected % 9;
     if (_givens[row][column] != 0) return;
@@ -509,434 +590,106 @@ class _SudokuHomeState extends State<SudokuHome> {
     setState(() {
       _grid[row][column] = 0;
       _notes[_selected].clear();
-      _message = 'Cell cleared.';
+      _message = t('Cell cleared.', '已清除這一格。');
     });
     unawaited(_save());
   }
 
   Future<void> _solve() async {
-    if (_busy || (!_customPuzzle && _isSolved)) return;
-    SudokuGrid? customSolution;
-    SudokuGrid? customClues;
+    if (!_canPlay || _isSolved) return;
+    final clues = copyGrid(_grid);
     if (_customPuzzle) {
-      final puzzle = copyGrid(_grid);
-      if (!puzzle.any((row) => row.any((value) => value != 0))) {
-        setState(() => _message = 'Enter at least one clue before solving.');
+      if (!clues.any((r) => r.any((n) => n != 0))) {
+        setState(() => _message = t.blank);
         return;
       }
-      if (!isValidGrid(puzzle)) {
-        setState(() => _message = 'Fix conflicting clues before solving.');
+      if (!isValidGrid(clues)) {
+        setState(() => _message = t.check);
         return;
       }
-      setState(() {
-        _busy = true;
-        _message = 'Checking your puzzle…';
-      });
-      try {
-        final solutionCount = await compute(countSolutionsForIsolate, puzzle);
-        if (!mounted) return;
-        if (solutionCount == 0) {
-          setState(() {
-            _busy = false;
-            _message = 'These clues have no solution.';
-          });
-          return;
-        }
-        if (solutionCount > 1) {
-          setState(() {
-            _busy = false;
-            _message =
-                'At least $solutionCount solutions fit these clues. Add more clues.';
-          });
-          return;
-        }
-        customSolution = await compute(solveSudokuForIsolate, puzzle);
-        if (!mounted) return;
-        if (customSolution == null) {
-          setState(() {
-            _busy = false;
-            _message = 'Could not solve these clues.';
-          });
-          return;
-        }
-        customClues = puzzle;
-      } catch (error) {
-        if (mounted) {
-          setState(() {
-            _busy = false;
-            _message = 'Could not check the puzzle: $error';
-          });
-        }
-        return;
-      }
-    } else if (_isSolved) {
-      return;
-    }
-    _remember();
-    setState(() {
-      if (customSolution != null && customClues != null) {
-        _solution = customSolution;
-        _givens = copyGrid(customClues);
-        _customPuzzle = false;
-      }
-      _busy = true;
-      _message = 'A little clarity is on its way…';
-    });
-    if (_dailyDate != null) {
-      _usedSolve = true;
-      try {
-        await CloudService.instance.recordDailySolutionReveal(_dailyDate!);
-      } catch (_) {
-        // The local reveal still disqualifies this run from ranking.
-      }
-    }
-    for (var i = 0; i < 81; i++) {
-      if (!mounted) return;
-      final row = i ~/ 9;
-      final column = i % 9;
-      if (_givens[row][column] == 0) {
-        setState(() {
-          _grid[row][column] = _solution[row][column];
-          _notes[i].clear();
-        });
-        await Future<void>.delayed(const Duration(milliseconds: 12));
-      }
-    }
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _message = 'Solved. Take a breath and enjoy the quiet.';
-    });
-    await _save();
-  }
-
-  Future<void> _hint() async {
-    final row = _selected ~/ 9;
-    final column = _selected % 9;
-    if (_givens[row][column] != 0 ||
-        _grid[row][column] == _solution[row][column]) {
-      final empty = [for (var i = 0; i < 81; i++) i].where(
-        (i) =>
-            _givens[i ~/ 9][i % 9] == 0 &&
-            _grid[i ~/ 9][i % 9] != _solution[i ~/ 9][i % 9],
-      );
-      if (empty.isNotEmpty) setState(() => _selected = empty.first);
-    }
-    if (_dailyDate != null) {
-      try {
-        final result = await CloudService.instance.recordDailyHint(_dailyDate!);
-        _hintsUsed = (result['hintsUsed'] as num).toInt();
-      } catch (error) {
-        if (mounted) {
-          setState(
-            () => _message = 'Connect to keep daily hints ranked: $error',
-          );
-        }
-        return;
-      }
-    }
-    _enter(_solution[_selected ~/ 9][_selected % 9]);
-    setState(() => _message = 'A small hint, right where you need it.');
-  }
-
-  Future<void> _submitDailyRun() async {
-    if (_dailyDate == null || _user == null || _usedSolve || !_cloudReady) {
-      return;
-    }
-    try {
-      final result = await CloudService.instance.submitDailyRun(
-        date: _dailyDate!,
-        grid: _grid,
-        elapsedSeconds: _seconds,
-        hintsUsed: _hintsUsed,
-        usedSolve: _usedSolve,
-      );
-      if (!mounted) return;
-      setState(
-        () => _message = result['improved'] == true
-            ? 'Your daily time has been ranked, including hint penalties.'
-            : 'Your best daily time is already on the board.',
-      );
-    } catch (error) {
-      if (mounted) {
-        setState(
-          () => _message = 'Solved locally; ranking could not be saved: $error',
-        );
-      }
-    }
-  }
-
-  Future<void> _startDailyChallenge() async {
-    if (!_cloudReady) {
-      setState(
-        () => _message =
-            _cloudError ?? 'Add Firebase settings to enable daily challenges.',
-      );
-      return;
-    }
-    if (_user == null) {
-      await _showAccount();
-      if (!mounted || _user == null) return;
     }
     setState(() {
       _busy = true;
-      _message = 'Fetching today’s shared puzzle…';
+      _message = t('Checking your puzzle…', '正在檢查題目…');
     });
     try {
-      final challenge = await CloudService.instance.getDailyChallenge();
-      final puzzle = _decodeGrid(challenge['puzzle']);
-      if (puzzle == null || !isValidGrid(puzzle)) {
-        throw StateError('Invalid daily board.');
+      SudokuGrid? answer;
+      if (_customPuzzle) {
+        final count = await compute(countSolutionsForIsolate, clues);
+        if (!mounted) return;
+        if (count != 1) {
+          setState(() => _message = count == 0 ? t.noSolution : t.multiple);
+          return;
+        }
+        answer = await compute(solveSudokuForIsolate, clues);
+        if (!mounted) return;
+        if (answer == null) {
+          setState(() => _message = t.noSolution);
+          return;
+        }
       }
-      final solution = await compute(solveSudokuForIsolate, puzzle);
-      if (solution == null || !mounted) {
-        throw StateError('Daily board has no solution.');
-      }
+      _beforeReveal = {
+        'grid': clues,
+        'notes': [for (final n in _notes) n.toList()],
+      };
       setState(() {
-        _grid = copyGrid(puzzle);
-        _givens = copyGrid(puzzle);
-        _solution = solution;
-        _customPuzzle = false;
-        _notes = List.generate(81, (_) => <int>{});
-        _history.clear();
-        _seconds = 0;
-        _selected = 40;
-        _difficulty = challenge['difficulty'] as String? ?? 'medium';
-        _dailyDate = challenge['date'] as String?;
-        _hintsUsed = 0;
-        _usedSolve = false;
-        _busy = false;
-        _message = 'Today’s shared puzzle. Play fair, take your time.';
+        if (answer != null) {
+          _solution = answer;
+          _givens = copyGrid(clues);
+          _customPuzzle = false;
+        }
+        _pencil = false;
+        _armedDigit = null;
+        _usedSolve = true;
+        _notes = emptyNotes();
+        _message = t('Revealing the solution…', '正在顯示解答…');
       });
+      final animate = !MediaQuery.disableAnimationsOf(context);
+      for (var i = 0; i < 81; i++) {
+        if (!mounted) return;
+        final r = i ~/ 9, c = i % 9;
+        if (_givens[r][c] != 0) continue;
+        setState(() => _grid[r][c] = _solution[r][c]);
+        if (animate) {
+          await Future<void>.delayed(const Duration(milliseconds: 12));
+        }
+      }
+      if (!mounted) return;
+      setState(() => _message = t.solved);
       await _save();
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _message = 'Daily challenge is unavailable: $error';
-        });
-      }
+    } on Object {
+      if (mounted) setState(() => _message = t.noSolution);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _showAccount() async {
-    if (!_cloudReady) {
-      await showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Connect your Firebase project'),
-          content: Text(
-            _cloudError ??
-                'Add Firebase app settings with dart-define values. See '
-                    'flutter_app/README.md for the setup steps.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Close'),
-            ),
-          ],
-        ),
-      );
-      return;
+  void _hint() {
+    if (!_canPlay || _customPuzzle || _isSolved) return;
+    bool needsHelp(int i) => _grid[i ~/ 9][i % 9] != _solution[i ~/ 9][i % 9];
+    if (!needsHelp(_selected)) {
+      _selected = List.generate(81, (i) => i).firstWhere(needsHelp);
     }
-    if (_user != null) {
-      await showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Your Sudoku journey'),
-          content: Text('Signed in as ${_user!.email ?? _user!.displayName}.'),
-          actions: [
-            TextButton(
-              onPressed: () async {
-                await CloudService.instance.signOut();
-                if (context.mounted) Navigator.pop(context);
-              },
-              child: const Text('Sign out'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Done'),
-            ),
-          ],
-        ),
-      );
-      return;
-    }
-
-    final email = TextEditingController();
-    final password = TextEditingController();
-    final displayName = TextEditingController();
-    var registering = false;
-    var busy = false;
-    var errorMessage = '';
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, refresh) => AlertDialog(
-          title: Text(registering ? 'Create your account' : 'Welcome back'),
-          content: SizedBox(
-            width: 380,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (registering)
-                    TextField(
-                      controller: displayName,
-                      maxLength: 24,
-                      decoration: const InputDecoration(
-                        labelText: 'Display name',
-                      ),
-                    ),
-                  TextField(
-                    controller: email,
-                    keyboardType: TextInputType.emailAddress,
-                    decoration: const InputDecoration(labelText: 'Email'),
-                  ),
-                  TextField(
-                    controller: password,
-                    obscureText: true,
-                    decoration: const InputDecoration(labelText: 'Password'),
-                  ),
-                  if (errorMessage.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: Text(
-                        errorMessage,
-                        style: TextStyle(color: _palette.error),
-                      ),
-                    ),
-                  const SizedBox(height: 12),
-                  OutlinedButton.icon(
-                    onPressed: busy
-                        ? null
-                        : () async {
-                            refresh(() {
-                              busy = true;
-                              errorMessage = '';
-                            });
-                            try {
-                              await CloudService.instance.signInWithGoogle();
-                              if (dialogContext.mounted) {
-                                Navigator.pop(dialogContext);
-                              }
-                            } catch (error) {
-                              refresh(() => errorMessage = error.toString());
-                            } finally {
-                              refresh(() => busy = false);
-                            }
-                          },
-                    icon: const Icon(Icons.account_circle_outlined),
-                    label: const Text('Continue with Google'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: busy
-                  ? null
-                  : () => refresh(() => registering = !registering),
-              child: Text(registering ? 'Sign in instead' : 'Create account'),
-            ),
-            FilledButton(
-              onPressed: busy
-                  ? null
-                  : () async {
-                      refresh(() {
-                        busy = true;
-                        errorMessage = '';
-                      });
-                      try {
-                        if (registering) {
-                          await CloudService.instance.register(
-                            email.text.trim(),
-                            password.text,
-                            displayName.text.trim(),
-                          );
-                        } else {
-                          await CloudService.instance.signIn(
-                            email.text.trim(),
-                            password.text,
-                          );
-                        }
-                        if (dialogContext.mounted) Navigator.pop(dialogContext);
-                      } catch (error) {
-                        refresh(() => errorMessage = error.toString());
-                      } finally {
-                        refresh(() => busy = false);
-                      }
-                    },
-              child: Text(registering ? 'Create account' : 'Sign in'),
-            ),
-          ],
-        ),
-      ),
-    );
-    email.dispose();
-    password.dispose();
-    displayName.dispose();
+    _pencil = false;
+    _hintsUsed++;
+    _enter(_solution[_selected ~/ 9][_selected % 9]);
+    if (!_isSolved) setState(() => _message = t('Hint placed.', '已填入提示。'));
   }
 
-  Future<void> _showLeaderboard() async {
-    if (!_cloudReady || _user == null) {
-      await _showAccount();
-      if (!mounted || _user == null) return;
-    }
-    try {
-      final data = await CloudService.instance.getLeaderboard();
-      if (!mounted) return;
-      final entries = (data['entries'] as List? ?? const [])
-          .whereType<Map>()
-          .map((entry) => Map<String, dynamic>.from(entry))
-          .toList();
-      await showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text('Daily leaderboard · ${data['date']}'),
-          content: SizedBox(
-            width: 420,
-            child: entries.isEmpty
-                ? const Text('No ranked times yet. Be the first.')
-                : ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: entries.length,
-                    itemBuilder: (context, index) {
-                      final entry = entries[index];
-                      final seconds = (entry['score'] as num).toInt();
-                      final time =
-                          '${(seconds ~/ 60).toString().padLeft(2, '0')}:${(seconds % 60).toString().padLeft(2, '0')}';
-                      return ListTile(
-                        leading: CircleAvatar(child: Text('${entry['rank']}')),
-                        title: Text(
-                          entry['displayName'] as String? ?? 'Player',
-                        ),
-                        subtitle: Text('${entry['hintsUsed'] ?? 0} hints'),
-                        trailing: Text(
-                          time,
-                          style: TextStyle(color: _palette.accent),
-                        ),
-                      );
-                    },
-                  ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Close'),
-            ),
-          ],
-        ),
-      );
-    } catch (error) {
-      if (mounted) setState(() => _message = 'Leaderboard unavailable: $error');
-    }
+  void _togglePencil() {
+    if (!_canPlay || _isSolved) return;
+    setState(() => _pencil = !_pencil);
+    unawaited(_save());
+  }
+
+  void _toggleFavorite() {
+    if (!_canPlay) return;
+    setState(() => _favorite = !_favorite);
+    unawaited(_save());
   }
 
   void _onKey(KeyEvent event) {
-    if (event is! KeyDownEvent || !_focusNode.hasFocus) return;
+    if (!_canPlay || event is! KeyDownEvent || !_focusNode.hasFocus) return;
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.arrowLeft) {
       _move(-1, 0);
@@ -949,7 +702,7 @@ class _SudokuHomeState extends State<SudokuHome> {
     } else if (key == LogicalKeyboardKey.keyS) {
       unawaited(_solve());
     } else if (key == LogicalKeyboardKey.keyN) {
-      setState(() => _pencil = !_pencil);
+      _togglePencil();
     } else if (key == LogicalKeyboardKey.keyZ &&
         HardwareKeyboard.instance.isControlPressed) {
       _undo();
@@ -976,493 +729,572 @@ class _SudokuHomeState extends State<SudokuHome> {
     setState(() => _selected = row * 9 + column);
   }
 
-  String get _time =>
-      '${(_seconds ~/ 60).toString().padLeft(2, '0')}:${(_seconds % 60).toString().padLeft(2, '0')}';
+  String get _time => elapsedLabel(_seconds);
 
-  @override
-  Widget build(BuildContext context) {
+  ThemeData get _theme {
     final palette = _palette;
-    final dark = !palette.isLight;
-    final theme = ThemeData(
-      brightness: dark ? Brightness.dark : Brightness.light,
+    final brightness = palette.isLight ? Brightness.light : Brightness.dark;
+    return ThemeData(
+      brightness: brightness,
       scaffoldBackgroundColor: palette.background,
       colorScheme: ColorScheme.fromSeed(
         seedColor: palette.accent,
-        brightness: dark ? Brightness.dark : Brightness.light,
+        brightness: brightness,
         surface: palette.panel,
         primary: palette.accent,
         onPrimary: palette.accentInk,
       ),
-      fontFamily: 'Georgia',
       useMaterial3: true,
     );
-    return Theme(
-      data: theme,
-      child: Scaffold(
-        body: SafeArea(
-          child: KeyboardListener(
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = _palette;
+    final content = _startupFailed
+        ? Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(t.loadError, textAlign: TextAlign.center),
+                TextButton(
+                  onPressed: () {
+                    setState(() {
+                      _startupFailed = false;
+                      _loaded = false;
+                    });
+                    unawaited(_restore());
+                  },
+                  child: Text(t.tryAgain),
+                ),
+              ],
+            ),
+          )
+        : !_loaded || _info == null
+        ? const Center(child: CircularProgressIndicator())
+        : KeyboardListener(
             focusNode: _focusNode,
+            autofocus: true,
             onKeyEvent: _onKey,
-            child: GestureDetector(
-              onTap: () => _focusNode.requestFocus(),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final wide = constraints.maxWidth >= 980;
-                  final content = wide
-                      ? Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            Expanded(child: _intro()),
-                            const SizedBox(width: 52),
-                            SizedBox(width: 550, child: _gamePanel()),
-                          ],
-                        )
-                      : Column(
-                          children: [
-                            _brandBar(),
-                            const SizedBox(height: 4),
-                            _gamePanel(compact: true),
-                          ],
-                        );
-                  return Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 1320),
-                      child: SingleChildScrollView(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: wide ? 64 : 16,
-                          vertical: wide ? 28 : 8,
-                        ),
-                        child: content,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final usable = (constraints.maxHeight - 314).clamp(
+                  270.0,
+                  580.0,
+                );
+                final width = (constraints.maxWidth - 28).clamp(0.0, usable);
+                return Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: SizedBox(
+                      width: width,
+                      child: Column(
+                        children: [
+                          _brandBar(),
+                          _modes(),
+                          const SizedBox(height: 7),
+                          _gamePanel(compact: true),
+                        ],
                       ),
                     ),
-                  );
-                },
-              ),
+                  ),
+                );
+              },
             ),
+          );
+    return Theme(
+      data: _theme,
+      child: Scaffold(
+        body: SafeArea(
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: AbsorbPointer(absorbing: _busy, child: content),
+              ),
+              if (_busy)
+                Align(
+                  alignment: Alignment.topCenter,
+                  child: LinearProgressIndicator(
+                    color: palette.accent,
+                    minHeight: 2,
+                  ),
+                ),
+              if (_saveFailed)
+                Align(
+                  alignment: Alignment.bottomCenter,
+                  child: Material(
+                    color: palette.errorBackground,
+                    child: SafeArea(
+                      top: false,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              t.saveError,
+                              style: TextStyle(color: palette.error),
+                            ),
+                          ),
+                          TextButton(onPressed: _save, child: Text(t.tryAgain)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
-        floatingActionButton: null,
       ),
     );
   }
 
   Widget _brandBar() => Row(
     children: [
-      Text(
-        'STILL',
-        style: TextStyle(
-          color: _palette.accent,
-          fontSize: 14,
-          letterSpacing: 4,
-          fontWeight: FontWeight.w800,
+      Expanded(
+        child: FittedBox(
+          alignment: Alignment.centerLeft,
+          fit: BoxFit.scaleDown,
+          child: Text.rich(
+            TextSpan(
+              text: 'STILL ',
+              style: TextStyle(
+                fontFamily: 'serif',
+                color: _palette.accent,
+                fontSize: 16,
+                letterSpacing: 3,
+                fontWeight: FontWeight.bold,
+              ),
+              children: [
+                TextSpan(
+                  text: 'SUDOKU',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.normal,
+                    letterSpacing: 2,
+                    color: _palette.muted,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
-      const SizedBox(width: 12),
-      Text(
-        'SUDOKU  /  09',
-        style: TextStyle(color: _palette.muted, fontSize: 11, letterSpacing: 2),
-      ),
-      const Spacer(),
       IconButton(
-        onPressed: _showAccount,
-        icon: Icon(_user == null ? Icons.person_outline : Icons.cloud_done),
-        tooltip: _user?.email ?? 'Account and cloud sync',
+        key: const Key('favorite'),
+        onPressed: _toggleFavorite,
+        icon: Icon(
+          _favorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+          color: _favorite ? _palette.accent : _palette.text,
+        ),
+        tooltip: _favorite
+            ? t('Remove favorite', '取消收藏')
+            : t('Add favorite', '加入收藏'),
       ),
       IconButton(
+        key: const Key('library'),
+        onPressed: _library,
+        icon: const Icon(Icons.collections_bookmark_outlined),
+        tooltip: t.library,
+      ),
+      IconButton(
+        key: const Key('settings'),
         onPressed: _showSettings,
         icon: const Icon(Icons.tune_rounded),
-        tooltip: 'Settings',
+        tooltip: t.settings,
       ),
     ],
   );
 
-  Widget _intro({bool compact = false}) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Row(
-        children: [
-          Text(
-            'STILL',
-            style: TextStyle(
-              color: _palette.accent,
-              fontSize: 14,
-              letterSpacing: 4,
-              fontWeight: FontWeight.w800,
-            ),
+  Widget _modes() => Container(
+    decoration: BoxDecoration(
+      color: _palette.panel,
+      borderRadius: BorderRadius.circular(14),
+    ),
+    padding: const EdgeInsets.all(3),
+    child: Row(
+      children: [
+        for (final item in [
+          (GameKind.daily, Icons.calendar_month_outlined, _calendar),
+          (
+            GameKind.practice,
+            Icons.grid_view_rounded,
+            () => _resumeMode(false),
           ),
-          const SizedBox(width: 12),
-          Text(
-            'SUDOKU  /  09',
-            style: TextStyle(
-              color: _palette.muted,
-              fontSize: 11,
-              letterSpacing: 2,
-            ),
+          (
+            GameKind.manual,
+            Icons.document_scanner_outlined,
+            () => _resumeMode(true),
           ),
-          const Spacer(),
-          IconButton(
-            onPressed: _showAccount,
-            icon: Icon(_user == null ? Icons.person_outline : Icons.cloud_done),
-            tooltip: _user?.email ?? 'Account and cloud sync',
-          ),
-          IconButton(
-            onPressed: _showSettings,
-            icon: const Icon(Icons.tune_rounded),
-            tooltip: 'Settings',
-          ),
-        ],
-      ),
-      const SizedBox(height: 38),
-      Text(
-        'A little clarity.',
-        style: TextStyle(
-          color: _palette.text,
-          fontSize: compact ? 38 : 58,
-          height: 1.03,
-          letterSpacing: -2,
-        ),
-      ),
-      const SizedBox(height: 14),
-      Text(
-        'One quiet square at a time.',
-        style: TextStyle(color: _palette.muted, fontSize: 18),
-      ),
-      const SizedBox(height: 28),
-      Container(
-        width: 52,
-        height: 3,
-        decoration: BoxDecoration(
-          color: _palette.accent,
-          borderRadius: BorderRadius.circular(4),
-        ),
-      ),
-      if (!compact) ...[
-        const SizedBox(height: 28),
-        Text(
-          _message ?? 'A small pause for your mind.',
-          style: TextStyle(color: _palette.muted, fontSize: 15, height: 1.5),
-        ),
-        const SizedBox(height: 24),
-        _legend(),
-      ],
-    ],
-  );
-
-  Widget _legend() => Wrap(
-    spacing: 18,
-    runSpacing: 10,
-    children: [
-      _legendDot(_palette.given, 'Given'),
-      _legendDot(_palette.entry, 'Your entries'),
-      _legendDot(_palette.accent, 'Selected'),
-    ],
-  );
-  Widget _legendDot(Color color, String label) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Container(
-        width: 11,
-        height: 11,
-        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-      ),
-      const SizedBox(width: 7),
-      Text(label, style: TextStyle(color: _palette.muted, fontSize: 12)),
-    ],
-  );
-
-  Widget _gamePanel({bool compact = false}) => Column(
-    children: [
-      Row(
-        children: [
-          Text(
-            _customPuzzle ? 'YOUR PUZZLE' : _difficulty.toUpperCase(),
-            style: TextStyle(
-              color: _palette.muted,
-              fontSize: 11,
-              letterSpacing: 2,
-            ),
-          ),
-          const Spacer(),
-          Icon(Icons.schedule_rounded, size: 15, color: _palette.muted),
-          const SizedBox(width: 7),
-          Text(
-            _time,
-            style: TextStyle(
-              color: _palette.text,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-        ],
-      ),
-      SizedBox(height: compact ? 5 : 12),
-      Row(
-        children: [
+        ])
           Expanded(
-            child: OutlinedButton.icon(
-              onPressed: _busy ? null : _startDailyChallenge,
-              icon: const Icon(Icons.today_rounded, size: 17),
-              label: const Text('Daily challenge'),
-            ),
-          ),
-          const SizedBox(width: 9),
-          IconButton.outlined(
-            onPressed: _showLeaderboard,
-            icon: const Icon(Icons.leaderboard_outlined),
-            tooltip: 'Daily leaderboard',
-          ),
-        ],
-      ),
-      SizedBox(height: compact ? 5 : 8),
-      _board(),
-      SizedBox(height: compact ? 7 : 16),
-      _numberPad(compact: compact),
-      SizedBox(height: compact ? 7 : 15),
-      Wrap(
-        alignment: WrapAlignment.center,
-        spacing: compact ? 5 : 8,
-        runSpacing: compact ? 5 : 8,
-        children: [
-          _actionButton(
-            Icons.edit_note_rounded,
-            'Notes',
-            () => setState(() => _pencil = !_pencil),
-            active: _pencil,
-            compact: compact,
-          ),
-          _actionButton(
-            Icons.lightbulb_outline_rounded,
-            'Hint',
-            () => unawaited(_hint()),
-            enabled: !_customPuzzle,
-            compact: compact,
-          ),
-          _actionButton(
-            Icons.backspace_outlined,
-            'Erase',
-            _erase,
-            compact: compact,
-          ),
-          _actionButton(
-            Icons.undo_rounded,
-            'Undo',
-            _undo,
-            enabled: _history.isNotEmpty,
-            compact: compact,
-          ),
-        ],
-      ),
-      SizedBox(height: compact ? 7 : 12),
-      Row(
-        children: [
-          Expanded(
-            child: OutlinedButton.icon(
-              onPressed: _busy ? null : _showDifficulty,
-              icon: const Icon(Icons.refresh_rounded),
-              label: const Text('New puzzle'),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: FilledButton.icon(
-              onPressed: _busy ? null : _solve,
-              icon: const Icon(Icons.auto_awesome_rounded),
-              label: const Text('Solve'),
-            ),
-          ),
-        ],
-      ),
-      Wrap(
-        alignment: WrapAlignment.center,
-        spacing: 8,
-        children: [
-          TextButton.icon(
-            onPressed: _busy ? null : _startCustomPuzzle,
-            icon: const Icon(Icons.grid_on_rounded, size: 16),
-            label: Text(
-              _customPuzzle ? 'Clear custom puzzle' : 'Enter your own puzzle',
-            ),
-            style: TextButton.styleFrom(
-              foregroundColor: _customPuzzle ? _palette.accent : _palette.muted,
-              visualDensity: VisualDensity.compact,
-            ),
-          ),
-          TextButton.icon(
-            onPressed: _busy ? null : _scanPuzzle,
-            icon: const Icon(Icons.document_scanner_outlined, size: 16),
-            label: const Text('Scan with camera'),
-            style: TextButton.styleFrom(
-              foregroundColor: _palette.accent,
-              visualDensity: VisualDensity.compact,
-            ),
-          ),
-        ],
-      ),
-      if (_message != null) ...[
-        const SizedBox(height: 12),
-        AnimatedSwitcher(
-          duration: const Duration(milliseconds: 220),
-          child: Text(
-            _message!,
-            key: ValueKey(_message),
-            textAlign: TextAlign.center,
-            style: TextStyle(color: _palette.muted, fontSize: 12),
-          ),
-        ),
-      ],
-    ],
-  );
-
-  Widget _board() => AspectRatio(
-    aspectRatio: 1,
-    child: DecoratedBox(
-      decoration: BoxDecoration(
-        color: _palette.panel,
-        borderRadius: BorderRadius.circular(18),
-        boxShadow: [
-          BoxShadow(
-            color: _palette.text.withValues(alpha: .08),
-            blurRadius: 35,
-            offset: const Offset(0, 14),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(18),
-        child: GridView.builder(
-          physics: const NeverScrollableScrollPhysics(),
-          padding: EdgeInsets.zero,
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 9,
-          ),
-          itemCount: 81,
-          itemBuilder: (context, index) {
-            final row = index ~/ 9;
-            final col = index % 9;
-            final value = _grid[row][col];
-            final selected = index == _selected;
-            final related =
-                row == _selected ~/ 9 ||
-                col == _selected % 9 ||
-                (row ~/ 3 == _selected ~/ 9 ~/ 3 &&
-                    col ~/ 3 == _selected % 9 ~/ 3);
-            final same =
-                value != 0 && value == _grid[_selected ~/ 9][_selected % 9];
-            final conflict = _customPuzzle
-                ? _hasConflictAt(row, col)
-                : value != 0 && value != _solution[row][col];
-            final thickRight = col == 2 || col == 5;
-            final thickBottom = row == 2 || row == 5;
-            return GestureDetector(
-              onTap: () {
-                setState(() => _selected = index);
-                if (_rapidEntry && _armedDigit != null) _enter(_armedDigit!);
-                _focusNode.requestFocus();
-              },
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
-                curve: Curves.easeOut,
-                decoration: BoxDecoration(
-                  color: selected
-                      ? _palette.accent
-                      : conflict
-                      ? _palette.errorBackground
-                      : same
-                      ? _palette.same
-                      : related
-                      ? _palette.related
-                      : _palette.panel,
-                  border: Border(
-                    left: BorderSide(
-                      color: selected ? Colors.white : _palette.line,
-                      width: selected
-                          ? 3
-                          : col % 3 == 0
-                          ? 1.4
-                          : .45,
-                    ),
-                    top: BorderSide(
-                      color: selected ? Colors.white : _palette.line,
-                      width: selected
-                          ? 3
-                          : row % 3 == 0
-                          ? 1.4
-                          : .45,
-                    ),
-                    right: BorderSide(
-                      color: selected ? Colors.white : _palette.line,
-                      width: selected
-                          ? 3
-                          : thickRight
-                          ? 1.5
-                          : .45,
-                    ),
-                    bottom: BorderSide(
-                      color: selected ? Colors.white : _palette.line,
-                      width: selected
-                          ? 3
-                          : thickBottom
-                          ? 1.5
-                          : .45,
+            child: Builder(
+              builder: (context) {
+                final selected =
+                    _info!.kind == item.$1 ||
+                    (item.$1 == GameKind.manual && _info!.solver);
+                final ink = selected ? _palette.accentInk : _palette.text;
+                return Semantics(
+                  selected: selected,
+                  button: true,
+                  child: InkWell(
+                    key: ValueKey('mode-${item.$1.name}'),
+                    onTap: item.$3,
+                    borderRadius: BorderRadius.circular(12),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      decoration: BoxDecoration(
+                        color: selected ? _palette.accent : Colors.transparent,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      height: 38,
+                      padding: const EdgeInsets.symmetric(horizontal: 5),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(item.$2, size: 16, color: ink),
+                            const SizedBox(width: 5),
+                            Text(
+                              t.kind(item.$1),
+                              style: TextStyle(
+                                fontWeight: FontWeight.w600,
+                                color: ink,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                  boxShadow: selected
-                      ? [
-                          BoxShadow(
-                            color: _palette.accent.withValues(alpha: .75),
-                            blurRadius: 13,
-                            spreadRadius: 1,
-                          ),
-                        ]
-                      : null,
-                ),
-                child: Center(
-                  child: value != 0
-                      ? AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 180),
-                          transitionBuilder: (child, animation) =>
-                              ScaleTransition(scale: animation, child: child),
-                          child: Text(
-                            '$value',
-                            key: ValueKey('$index-$value'),
-                            style: TextStyle(
-                              color: selected
-                                  ? _palette.accentInk
-                                  : conflict
-                                  ? _palette.error
-                                  : _customPuzzle || _givens[row][col] != 0
-                                  ? _palette.given
-                                  : _palette.entry,
-                              fontSize: 23,
-                              fontWeight: _givens[row][col] != 0
-                                  ? FontWeight.w800
-                                  : FontWeight.w600,
-                            ),
-                          ),
-                        )
-                      : _noteView(index),
+                );
+              },
+            ),
+          ),
+      ],
+    ),
+  );
+
+  Widget _gamePanel({bool compact = false}) {
+    final date = _info!.day;
+    final name = _info!.solver ? t.kind(_info!.kind) : t.level(_difficulty);
+    return Column(
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                date == null
+                    ? name
+                    : '${date == _today ? t.today : date}  ·  $name',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: _palette.muted,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-            );
-          },
+            ),
+            if (_isSolved)
+              Icon(
+                statusIcon(
+                  _usedSolve ? GameStatus.revealed : GameStatus.completed,
+                ),
+                color: _palette.accent,
+                size: 17,
+              ),
+            const SizedBox(width: 8),
+            Icon(Icons.schedule_rounded, size: 15, color: _palette.muted),
+            const SizedBox(width: 6),
+            Text(
+              _time,
+              key: const Key('clock'),
+              style: TextStyle(
+                color: _palette.text,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        _board(),
+        const SizedBox(height: 9),
+        _numberPad(compact: true),
+        const SizedBox(height: 5),
+        Row(
+          children: [
+            Expanded(
+              child: _actionButton(
+                Icons.edit_note_rounded,
+                t.notes,
+                _togglePencil,
+                active: _pencil,
+                enabled: !_isSolved,
+                compact: true,
+              ),
+            ),
+            if (!_info!.solver)
+              Expanded(
+                child: _actionButton(
+                  Icons.lightbulb_outline_rounded,
+                  t.hint,
+                  _hint,
+                  enabled: !_isSolved,
+                  compact: true,
+                ),
+              ),
+            Expanded(
+              child: _actionButton(
+                Icons.backspace_outlined,
+                t.erase,
+                _erase,
+                enabled: !_isSolved,
+                compact: true,
+              ),
+            ),
+            Expanded(
+              child: _actionButton(
+                Icons.undo_rounded,
+                t.undo,
+                _undo,
+                enabled: _history.isNotEmpty || _beforeReveal != null,
+                compact: true,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                key: const Key('primary-mode-action'),
+                onPressed: _info!.solver
+                    ? _startCustomPuzzle
+                    : date != null
+                    ? _calendar
+                    : _showDifficulty,
+                icon: Icon(
+                  _info!.solver
+                      ? Icons.grid_on_rounded
+                      : date != null
+                      ? Icons.calendar_month
+                      : Icons.refresh_rounded,
+                  size: 18,
+                ),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                ),
+                label: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    _info!.solver
+                        ? t('Blank board', '空白盤')
+                        : date != null
+                        ? t('Calendar', '挑戰日曆')
+                        : t.newGame,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: FilledButton.icon(
+                key: const Key('solve'),
+                onPressed: _isSolved ? null : _solve,
+                icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+                label: Text(t.solve),
+              ),
+            ),
+          ],
+        ),
+        if (_info!.solver)
+          SizedBox(
+            width: double.infinity,
+            child: TextButton.icon(
+              key: const Key('scan'),
+              onPressed: _scanPuzzle,
+              icon: const Icon(Icons.document_scanner_rounded),
+              label: Text(t.photo),
+            ),
+          ),
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 180),
+          child: Text(
+            _message ??
+                (_info!.solver
+                    ? t.blank
+                    : t('Choose a digit, then a square.', '先選數字，再點格子。')),
+            key: ValueKey(_message),
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: _isSolved ? _palette.accent : _palette.muted,
+              fontSize: 12,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _board() => MediaQuery.withNoTextScaling(
+    child: AspectRatio(
+      aspectRatio: 1,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: _palette.panel,
+          borderRadius: BorderRadius.circular(18),
+          boxShadow: [
+            BoxShadow(
+              color: _palette.text.withValues(alpha: .08),
+              blurRadius: 35,
+              offset: const Offset(0, 14),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(18),
+          child: GridView.builder(
+            physics: const NeverScrollableScrollPhysics(),
+            padding: EdgeInsets.zero,
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 9,
+            ),
+            itemCount: 81,
+            itemBuilder: (context, index) {
+              final row = index ~/ 9;
+              final col = index % 9;
+              final value = _grid[row][col];
+              final selected = index == _selected;
+              final related =
+                  row == _selected ~/ 9 ||
+                  col == _selected % 9 ||
+                  (row ~/ 3 == _selected ~/ 9 ~/ 3 &&
+                      col ~/ 3 == _selected % 9 ~/ 3);
+              final same =
+                  value != 0 && value == _grid[_selected ~/ 9][_selected % 9];
+              final conflict = _customPuzzle
+                  ? _hasConflictAt(row, col)
+                  : value != 0 && value != _solution[row][col];
+              final thickRight = col == 2 || col == 5;
+              final thickBottom = row == 2 || row == 5;
+              return GestureDetector(
+                key: ValueKey('cell-$index'),
+                onTap: () {
+                  setState(() => _selected = index);
+                  if (_rapidEntry && _armedDigit != null) _enter(_armedDigit!);
+                  _focusNode.requestFocus();
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 150),
+                  curve: Curves.easeOut,
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? _palette.accent
+                        : conflict
+                        ? _palette.errorBackground
+                        : same
+                        ? _palette.same
+                        : related
+                        ? _palette.related
+                        : _palette.panel,
+                    border: Border(
+                      left: BorderSide(
+                        color: selected ? Colors.white : _palette.line,
+                        width: selected
+                            ? 3
+                            : col % 3 == 0
+                            ? 1.4
+                            : .45,
+                      ),
+                      top: BorderSide(
+                        color: selected ? Colors.white : _palette.line,
+                        width: selected
+                            ? 3
+                            : row % 3 == 0
+                            ? 1.4
+                            : .45,
+                      ),
+                      right: BorderSide(
+                        color: selected ? Colors.white : _palette.line,
+                        width: selected
+                            ? 3
+                            : thickRight
+                            ? 1.5
+                            : .45,
+                      ),
+                      bottom: BorderSide(
+                        color: selected ? Colors.white : _palette.line,
+                        width: selected
+                            ? 3
+                            : thickBottom
+                            ? 1.5
+                            : .45,
+                      ),
+                    ),
+                    boxShadow: selected
+                        ? [
+                            BoxShadow(
+                              color: _palette.accent.withValues(alpha: .75),
+                              blurRadius: 13,
+                              spreadRadius: 1,
+                            ),
+                          ]
+                        : null,
+                  ),
+                  child: Center(
+                    child: value != 0
+                        ? AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 180),
+                            transitionBuilder: (child, animation) =>
+                                ScaleTransition(scale: animation, child: child),
+                            child: Text(
+                              '$value',
+                              key: ValueKey('$index-$value'),
+                              style: TextStyle(
+                                color: selected
+                                    ? _palette.accentInk
+                                    : conflict
+                                    ? _palette.error
+                                    : _customPuzzle || _givens[row][col] != 0
+                                    ? _palette.given
+                                    : _palette.entry,
+                                fontFamily: 'serif',
+                                fontSize: 22,
+                                height: 1,
+                                fontWeight: _givens[row][col] != 0
+                                    ? FontWeight.w800
+                                    : FontWeight.w600,
+                              ),
+                            ),
+                          )
+                        : _noteView(index),
+                  ),
+                ),
+              );
+            },
+          ),
         ),
       ),
     ),
   );
 
-  Widget _noteView(int index) => GridView.count(
-    physics: const NeverScrollableScrollPhysics(),
-    padding: const EdgeInsets.all(1),
-    crossAxisCount: 3,
-    children: [
-      for (var digit = 1; digit <= 9; digit++)
-        Center(
-          child: Text(
-            _notes[index].contains(digit) ? '$digit' : '',
-            style: TextStyle(color: _palette.entry, fontSize: 8),
-          ),
-        ),
-    ],
-  );
+  Widget _noteView(int index) => _notes[index].isEmpty
+      ? const SizedBox.expand()
+      : GridView.count(
+          physics: const NeverScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(1),
+          crossAxisCount: 3,
+          children: [
+            for (var digit = 1; digit <= 9; digit++)
+              Center(
+                child: Text(
+                  _notes[index].contains(digit) ? '$digit' : '',
+                  style: TextStyle(color: _palette.entry, fontSize: 8),
+                ),
+              ),
+          ],
+        );
 
   Widget _numberPad({bool compact = false}) => Row(
     children: [
@@ -1471,6 +1303,7 @@ class _SudokuHomeState extends State<SudokuHome> {
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 2),
             child: InkWell(
+              key: ValueKey('digit-$digit'),
               onTap: () {
                 if (_rapidEntry) {
                   setState(
@@ -1521,43 +1354,52 @@ class _SudokuHomeState extends State<SudokuHome> {
     bool active = false,
     bool enabled = true,
     bool compact = false,
-  }) => OutlinedButton.icon(
-    onPressed: enabled ? action : null,
-    icon: Icon(icon, size: compact ? 14 : 17),
-    label: Text(label),
-    style: OutlinedButton.styleFrom(
-      foregroundColor: active ? _palette.accent : _palette.text,
-      side: BorderSide(color: active ? _palette.accent : _palette.line),
-      padding: EdgeInsets.symmetric(
-        horizontal: compact ? 6 : 12,
-        vertical: compact ? 5 : 10,
+  }) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 2),
+    child: OutlinedButton(
+      onPressed: enabled ? action : null,
+      style: OutlinedButton.styleFrom(
+        foregroundColor: active ? _palette.accent : _palette.text,
+        side: BorderSide(color: active ? _palette.accent : _palette.line),
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 6 : 12,
+          vertical: compact ? 5 : 10,
+        ),
+        backgroundColor: active ? _palette.related : null,
+        textStyle: TextStyle(fontSize: compact ? 12 : 14),
       ),
-      textStyle: TextStyle(fontSize: compact ? 11 : 14),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          children: [
+            Icon(icon, size: 16),
+            const SizedBox(width: 4),
+            Text(label),
+          ],
+        ),
+      ),
     ),
   );
 
   Future<void> _showDifficulty() async {
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: _palette.panel,
-      builder: (context) => SafeArea(
+    final choice = await _sheet<String>(
+      SingleChildScrollView(
         child: Padding(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.fromLTRB(22, 0, 22, 18),
           child: Column(
-            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                'Choose your pace',
+                t('New practice puzzle', '開始自由練習'),
                 style: TextStyle(color: _palette.text, fontSize: 22),
               ),
-              const SizedBox(height: 16),
-              for (final level in ['easy', 'medium', 'hard', 'expert'])
+              const SizedBox(height: 8),
+              for (final level in levels)
                 ListTile(
-                  title: Text(
-                    level[0].toUpperCase() + level.substring(1),
-                    style: TextStyle(color: _palette.text),
-                  ),
+                  key: ValueKey('choose-$level'),
+                  title: Text(t.level(level)),
+                  subtitle: Text(t.technique(level)),
                   trailing: _difficulty == level
                       ? Icon(Icons.check_circle, color: _palette.accent)
                       : null,
@@ -1568,13 +1410,13 @@ class _SudokuHomeState extends State<SudokuHome> {
         ),
       ),
     );
-    if (choice != null) {
-      setState(() => _difficulty = choice);
-      await _newGame();
-    }
+    if (mounted && choice != null) await _openGenerated(choice);
   }
 
   Future<void> _showSettings() async {
+    if (!_canPlay) return;
+    _modal = true;
+    final originalZh = _zh;
     final original = _palette;
     final originalRapid = _rapidEntry;
     var rapid = _rapidEntry;
@@ -1584,7 +1426,7 @@ class _SudokuHomeState extends State<SudokuHome> {
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, refresh) => AlertDialog(
           backgroundColor: _palette.panel,
-          title: Text('Your space', style: TextStyle(color: _palette.text)),
+          title: Text(t.settings, style: TextStyle(color: _palette.text)),
           content: SizedBox(
             width: 520,
             height: MediaQuery.sizeOf(context).height * .55,
@@ -1592,15 +1434,35 @@ class _SudokuHomeState extends State<SudokuHome> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      t('Language', '語言'),
+                      style: TextStyle(color: _palette.text),
+                    ),
+                    trailing: TextButton(
+                      onPressed: () {
+                        setState(() => _zh = !_zh);
+                        refresh(() {});
+                      },
+                      child: Text(
+                        _zh ? 'English' : '繁體中文',
+                        style: TextStyle(color: _palette.accent),
+                      ),
+                    ),
+                  ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     activeThumbColor: _palette.accent,
                     title: Text(
-                      'Quick entry',
+                      t('Quick entry', '快速填數'),
                       style: TextStyle(color: _palette.text),
                     ),
                     subtitle: Text(
-                      'Tap a number, then fill cells with one tap.',
+                      t(
+                        'Tap a number, then fill cells with one tap.',
+                        '先選數字，再連續點選格子。',
+                      ),
                       style: TextStyle(color: _palette.muted),
                     ),
                     value: rapid,
@@ -1612,7 +1474,7 @@ class _SudokuHomeState extends State<SudokuHome> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'COLOR PALETTES',
+                    t('COLOR PALETTES', '主題配色'),
                     style: TextStyle(
                       color: _palette.muted,
                       fontSize: 11,
@@ -1627,7 +1489,7 @@ class _SudokuHomeState extends State<SudokuHome> {
                     gridDelegate:
                         const SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: 2,
-                          childAspectRatio: 1.25,
+                          mainAxisExtent: 115,
                           crossAxisSpacing: 9,
                           mainAxisSpacing: 9,
                         ),
@@ -1662,9 +1524,9 @@ class _SudokuHomeState extends State<SudokuHome> {
                                     palette.entry,
                                   ])
                                     Container(
-                                      width: 17,
-                                      height: 17,
-                                      margin: const EdgeInsets.only(right: 5),
+                                      width: 12,
+                                      height: 12,
+                                      margin: const EdgeInsets.only(right: 3),
                                       decoration: BoxDecoration(
                                         color: swatch,
                                         shape: BoxShape.circle,
@@ -1728,20 +1590,29 @@ class _SudokuHomeState extends State<SudokuHome> {
                 });
                 Navigator.pop(dialogContext, false);
               },
-              child: const Text('Cancel'),
+              child: Text(t.cancel, style: TextStyle(color: _palette.accent)),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('Keep changes'),
+              child: Text(t('Keep changes', '確認')),
             ),
           ],
         ),
       ),
     );
+    _modal = false;
+    if (!mounted) return;
     if (confirmed == true) {
-      await _save();
+      setState(() {
+        _armedDigit = null;
+        if (originalZh != _zh) {
+          _message = _isSolved ? (_usedSolve ? t.solved : t.completed) : null;
+        }
+      });
+      await _savePreferences();
     } else {
       setState(() {
+        _zh = originalZh;
         _palette = original;
         _rapidEntry = originalRapid;
       });

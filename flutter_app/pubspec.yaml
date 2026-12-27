@@ -8,9 +8,6 @@ environment:
   flutter: ">=3.38.0"
 
 dependencies:
-  cloud_functions: ^7.0.1
-  firebase_auth: ^7.0.1
-  firebase_core: ^5.1.0
   flutter:
     sdk: flutter
   google_mlkit_text_recognition: ^0.16.0

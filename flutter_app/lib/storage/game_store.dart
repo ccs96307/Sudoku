@@ -171,6 +171,16 @@ class GameStore {
     return byId(id);
   }
 
+  Future<GameRecord?> lastMode({required bool solver}) async {
+    final rows = await _db.query(
+      'games',
+      where: solver ? "kind IN ('manual', 'scan')" : "kind = 'practice'",
+      orderBy: "CASE status WHEN 'playing' THEN 0 ELSE 1 END, updated DESC, id",
+      limit: 1,
+    );
+    return rows.isEmpty ? null : GameRecord.fromRow(rows.single);
+  }
+
   Future<GameRecord?> daily(String day, String level) =>
       _read("kind = 'daily' AND day = ? AND level = ?", [day, level]);
 
