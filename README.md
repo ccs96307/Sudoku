@@ -1,92 +1,60 @@
 # Still Sudoku
 
-A quiet, polished Sudoku experience. The web edition is the primary maintained
-version and is ready for GitHub Pages. The PySide6 desktop edition is paused
-while web development is the focus. Puzzles are generated locally and checked
-for a unique solution.
+離線數獨，支援 **Android** 與 **Web / PWA**，介面可切換繁體中文及 English。每日挑戰、自由練習、解題器各有自己的頁面。**不用登入，沒有排行、廣告、雲端同步或後端。**
 
-## Desktop app
+## 從照片解題
+
+1. 選 **解題器 → 拍照辨識 → 拍攝題目**，也可以從相簿選圖。拍入一個印刷盤的完整四角。
+2. 辨識成功就會把題目數字直接填入對應格，空格留空。**不用再按匯入，也不會自動顯示答案。**
+3. 按 **對照原圖** 檢查。黃色或 `?` 是待核對的格子，紅色表示衝突。選任何格子，按數字覆寫或補字、按「清除」刪掉誤讀；可按「復原」。有需要可重裁或重拍。
+4. 確認後才按 **一鍵解題 / Solve**。會檢查唯一解，無解、多解或衝突時保留可編輯的盤。解題後按「復原」可回到校正過的題目。
+
+原圖只在本次核對時可用，不寫進題庫；重啟後保留數字、進度和待核對標記。沒有照片時，選 **空白盤** 手動輸入即可。詳見 [拍照流程、模型來源和實測限制](docs/SCANNING.md)。
+
+## 遊玩與存檔
+
+- **每日挑戰**：按裝置本地日期，每天四個難度各一題。從日曆選擇日期及難度；只翻日曆不會建立新題。跨午夜不會替換正在玩的盤。
+- **自由練習**：依難度不限次數產生新題。題目以求解技巧分級，不以空格數決定。
+- **我的題目**：從最近、進行中、已完成及收藏繼續。自動記錄時間、筆記、提示與進度。看過解答的盤不冒充自行完成。
+- **操作**：快速填數預設先選數字再點格；關閉後先點格再按數字。照片校正可直接點格修正。設定有 20 種配色可即時預覽；取消還原、確認保存。
+- **資料在當前裝置內**：Android 用 SQLite；網站用 IndexedDB。相同日期、難度和生成版本會有相同的盤，但進度不跨裝置。解除安裝、清除 App / 網站資料，或瀏覽器回收空間，都可能使紀錄消失。
+
+## 使用
+
+### Android
+
+發行包的 `Still-Sudoku-1.0.0.apk` 可直接安裝在 Android 7.0 以上支援的裝置。首次啟動也可離線。**AAB 是上傳 Google Play 用的，不能當 APK 點開安裝。** 本次正式版的套件為 `io.github.ccs96307.stillsudoku`；舊測試版是另一個套件，不會讀取彼此的存檔。
+
+從原始碼執行：
 
 ```bash
-uv sync
-uv run python main.py
+cd flutter_app
+flutter pub get
+flutter devices
+flutter run
 ```
 
-`uv sync` creates the project environment and installs PySide6. The desktop app
-includes four difficulty targets, rapid number-first placement, keyboard
-navigation, pencil notes, undo, hints, conflict highlighting, a timer, 20 color
-palettes, and automatic local saves in `~/.beautiful-sudoku.json`.
+這是開發版。多台裝置時指定 `-d`，請勿在有重要舊測試存檔的裝置上覆裝 debug 版。見 [Android 建置及測試](flutter_app/README.md)。
 
-## Web app
+### Web
 
-Open `web/index.html` directly, or serve the `web/` directory with a static
-HTTP server. For example, run `uv run python -m http.server 8000 --directory web`
-and visit `http://localhost:8000`. No web build step or server API is required.
-The browser edition includes responsive layouts, 20 configurable color
-palettes, quick number-first entry, keyboard controls, pencil notes, undo,
-hints, progress tracking, animated feedback, a service-worker app shell for
-repeat offline visits, and automatic `localStorage` saves. Sign in to enable
-Firebase account sync, daily seeded challenges, and the server-validated daily
-leaderboard. The apps remain playable offline as guests. See
-[`firebase/README.md`](firebase/README.md) for setup and pricing.
-The interface is available in Traditional Chinese and English. Use the two
-separate **Solve** and **Challenge** pages to keep practice puzzles apart from
-the shared daily competition.
+所有執行檔都在 `web/`，不需 npm、API 金鑰或額外建置。儲存庫根目錄執行：
 
-To publish with GitHub Pages, merge the project into `main` or `master`, then
-in the repository settings choose **Pages → GitHub Actions**. The included
-workflow publishes the contents of `web/` on each relevant push.
+```bash
+node tools/check_site.cjs
+uv run --no-project python -m http.server 8000 --bind 127.0.0.1 --directory web
+```
 
-## Flutter app
+開啟 [http://127.0.0.1:8000/](http://127.0.0.1:8000/)。等頁尾顯示「可離線使用」或 **READY OFFLINE** 再斷線，使用相同瀏覽器、網址和連接埠重新開啟。瀏覽器需要支援 Service Worker、IndexedDB 與儲存空間；使用 HTTPS 或本機回環位址，直接開 `file://` 不能建立離線快取。網頁相機是否直接開啟由瀏覽器決定，也可選圖。
 
-The `flutter_app/` directory contains a cross-platform Flutter edition with
-the same 20 previewable palettes, quick number-first placement, notes, undo,
-hints, one-tap solving, animated puzzle generation, and local save/restore.
-See [`flutter_app/README.md`](flutter_app/README.md) for setup and platform
-commands. It can target Android, iOS, desktop, and Flutter Web.
+### English quick start
 
-## Structure
+Open **Solver → Scan photo → Take a photo / Choose a photo**. Printed digits fill the editable board in place. Compare with **View photo**, select any cell to replace or erase a clue, then choose **Solve**. **Undo** restores your corrections. Daily puzzles, practice, history and favorites work without an account. Android is offline from first launch; for the website, wait for **READY OFFLINE** before disconnecting. Saves are local to one installation or browser origin.
 
-- `sudoku/engine.py` — validation, candidate lookup, backtracking solver, and
-  randomized unique-puzzle generator.
-- `sudoku/desktop.py` — PySide6 interface and desktop game state.
-- `main.py` — desktop entry point.
-- `web/` — self-contained static web application.
-- `.github/workflows/pages.yml` — GitHub Pages deployment.
-- `flutter_app/` — Flutter game, shared Sudoku engine, themes, and tests.
+## 交接與驗收
 
-## Controls
+- [1.0.0 發布說明](docs/RELEASE_NOTES.md) · [驗收結果與重測](docs/VALIDATION.md)
+- [生成協定、資料格式、建置簽署、Pages 與封存](docs/HANDOFF.md)
+- [商店素材、政策檢查與獨立待辦](docs/STORE.md) · [隱私權政策](web/privacy.html)
 
-| Action | Desktop and web |
-| --- | --- |
-| Select a cell | Click / tap |
-| Move selection | Arrow keys |
-| Enter a digit | `1`–`9` |
-| Erase a cell | `0`, Backspace, or Delete |
-| Toggle pencil notes | `N` or Notes button |
-| Undo | `Ctrl+Z` or Undo button |
-| Get a hint | Hint button |
-| Reveal the full solution | Solve button or `S` |
-| Undo the one-click solution | Undo button or `Ctrl+Z` |
-| Quick place several matching digits | Choose a number, then click multiple cells |
-| Clear the active quick-place number | `Esc` |
-
-## Design notes
-
-Guest play keeps puzzles, timer state, and progress on the current device;
-signing in enables cloud sync and ranked daily play. The generator shuffles a
-solved grid and removes clues only while the puzzle retains exactly one
-solution. Difficulty labels
-set clue-count targets (40, 34, 29, and 25); actual human solving difficulty
-also depends on the puzzle's logical techniques, so the labels are approximate.
-
-
-## Further improvement ideas
-
-The core game and both clients are intentionally framework-light. Strong next
-steps include logical-technique difficulty rating (instead of clue-count labels),
-a daily seeded puzzle, accessible screen-reader announcements for conflicts,
-a focused test suite for generator uniqueness and UI interactions, and desktop
-release bundles for Windows, macOS, and Linux. The current puzzle generator
-checks uniqueness but does not rate human solving techniques, and the desktop
-app currently saves one in-progress game per device.
+PySide6 桌面版暫停功能更新，仍可在根目錄用 `uv sync --locked`、`uv run --locked python main.py` 啟動；不在這次 Android / Web 一致性承諾範圍內。舊 Firebase 實驗只封存在 `firebase/`，**不應部署**，也不是 App 或網站的依賴。
