@@ -10,6 +10,7 @@ import functools
 import http.server
 import json
 import pathlib
+import re
 import shutil
 import tempfile
 import threading
@@ -348,64 +349,102 @@ def offline_play(browser, url, args, errors):
     return practice
 
 
+def clues(folder, photo):
+    """Read the public benchmark labels separately, never in the web page."""
+    return "".join(
+        " ".join(
+            (folder / photo).with_suffix(".dat").read_text().splitlines()[2:]
+        ).split()
+    )
+
+
+def scan_into_solver(page, path, picker="#photo-file"):
+    """Use an actual image input, never a simulated recognition response."""
+    last_id = snapshot(page)["id"]
+    page.locator("#scan").click()
+    page.locator(picker).set_input_files(path)
+    page.wait_for_function(
+        """id => (!busy && state.id !== id && state.kind === 'photo'
+            && scanPreview?.id === state.id) ||
+            !document.querySelector('#scan-crop').hidden ||
+            document.querySelector('#scan-message').textContent===t('scanError')""",
+        arg=last_id,
+    )
+    expect(page.locator("#scanner")).not_to_be_visible()
+    expect(page.locator("#import-scan, #solve-scan")).to_have_count(0)
+    expect(page.locator("#solve-page #board .cell")).to_have_count(81)
+    expect(page.locator("#compare-photo")).to_be_visible()
+    expect(page.locator("#solve")).to_be_enabled()
+    game = snapshot(page)
+    assert game["kind"] == "photo" and game["customPuzzle"]
+    assert game["status"] == "playing" and not game["usedSolve"]
+    assert not any(sum(game["solution"], [])) and not any(
+        sum(game["givens"], [])
+    )
+    assert game["original"] == game["grid"]
+    assert not any(k in game for k in ("preview", "file", "bytes", "photo"))
+    assert page.evaluate("scanPreview.id === state.id")
+    return game
+
+
+def read_photo_cells(page):
+    """Read values and flags from the one visible solver, not an OCR copy."""
+    return page.evaluate("""() => {
+      const cells = [...$('#board').children];
+      const errors = name => cells.flatMap(
+          (c,i)=>c.classList.contains(name)?[i]:[]);
+      return {
+        digits: cells.map(c=>Number(c.textContent)||0).join(''),
+        uncertain: errors('uncertain'), conflicts: errors('conflict')
+      };
+    }""")
+
+
+def repair_photo(page, raw, expected):
+    """Correct only measured errors with normal controls, including erase."""
+    for index, (seen, target) in enumerate(zip(raw, expected, strict=True)):
+        if seen == target:
+            continue
+        page.locator("#board .cell").nth(index).click()
+        if target == "0":
+            page.locator("#erase").click()
+        else:
+            page.locator("#number-pad button").nth(int(target) - 1).click()
+    assert read_photo_cells(page)["digits"] == expected
+    assert not page.evaluate("isSolved()")
+
+
+def solve_photo(page, expected, original):
+    """The Solve action is the first point at which an answer may appear."""
+    last_id = snapshot(page)["id"]
+    page.locator("#solve").click()
+    page.wait_for_function("!busy && state.kind === 'photo' && isSolved()")
+    solved = snapshot(page)
+    assert solved["id"] == last_id and solved["status"] == "revealed"
+    assert solved["original"] == original
+    assert "".join(map(str, sum(solved["givens"], []))) == expected
+    assert solved["givens"] == solved["beforeReveal"]["grid"]
+    assert page.evaluate("countSolutions(state.givens)") == 1
+    assert page.evaluate(
+        "scanPreview === null && valid(state.grid) && "
+        "state.grid.flat().every(Boolean)"
+    )
+    expect(page.locator("#compare-photo")).not_to_be_visible()
+    return solved
+
+
 def batch_scan(page, folder, output):
     """Measure the production decoder and Worker, not just the VM pipeline."""
     records = []
     for file in sorted(folder.glob("*.jpg")):
-        page.locator("#scan").click()
-        page.locator("#photo-file").set_input_files(file)
-        page.wait_for_function("""
-            !document.querySelector('#scan-review').hidden ||
-            !document.querySelector('#scan-crop').hidden ||
-            document.querySelector('#scan-message').textContent===t('scanError')
-        """)
-        expected = "".join(
-            " ".join(
-                file.with_suffix(".dat").read_text().splitlines()[2:]
-            ).split()
-        )
-        row = {"file": file.name, "expected": expected, "digits": None}
-        if page.locator("#scan-review").is_visible():
-            row.update(
-                page.evaluate("""() => {
-              const cells = [...$('#review-board').children];
-              const errors = name => cells.flatMap(
-                  (c,i)=>c.classList.contains(name)?[i]:[]);
-              return {
-                digits: cells.map(c=>Number(c.textContent)||0).join(''),
-                uncertain: errors('uncertain'), conflicts: errors('bad')
-              };
-            }""")
-            )
+        draft = scan_into_solver(page, file)
+        row = read_photo_cells(page)
+        expected = clues(folder, file.name)
+        assert "".join(map(str, sum(draft["grid"], []))) == row["digits"]
+        row.update(file=file.name, expected=expected)
         records.append(row)
-        if not row["digits"]:
-            page.locator("#scanner [data-close]").click()
-            continue
-        # Judge first, then repair only the errors through the same controls
-        # that players use. Never supply reference data to the recognizer.
-        for index, (seen, target) in enumerate(
-            zip(row["digits"], expected, strict=True)
-        ):
-            if seen != target:
-                if target == "0":
-                    page.locator("#erase-scan").click()
-                else:
-                    page.locator("#brushes button").nth(int(target) - 1).click()
-                page.locator("#review-board button").nth(index).click()
-        last_id = page.evaluate("state.id")
-        page.locator("#solve-scan").click()
-        page.wait_for_function(
-            "id => state.id !== id && !busy && state.kind === 'photo' "
-            "&& isSolved()",
-            arg=last_id,
-        )
-        solved = snapshot(page)
-        assert solved["status"] == "revealed"
-        assert "".join(map(str, sum(solved["original"], []))) == expected
-        assert page.evaluate("countSolutions(state.original)") == 1
-        assert page.evaluate(
-            "valid(state.grid) && state.grid.flat().every(Boolean)"
-        )
+        repair_photo(page, row["digits"], expected)
+        solve_photo(page, expected, draft["original"])
     if output:
         (output / "browser-ocr.ndjson").write_text(
             "".join(json.dumps(r) + "\n" for r in records)
@@ -414,7 +453,9 @@ def batch_scan(page, folder, output):
     located = sum(bool(r["digits"]) for r in records)
     print(f"Web OCR: {located}/{len(records)} located, {exact} exact")
     assert len(records) == 40 and located == 40 and exact >= 36
-    print("PASS all 40 photos corrected where necessary and uniquely solved")
+    print(
+        "PASS 40 photos auto-filled, repaired if needed, then uniquely solved"
+    )
 
 
 def test_scan(page, folder, output):
@@ -423,53 +464,89 @@ def test_scan(page, folder, output):
     page.locator('[data-page="solve"]').click()
     previous = snapshot(page)
     page.locator("#scan").click()
-    page.locator("#photo-file").set_input_files(folder / "image25.jpg")
-    expect(page.locator("#scan-review")).to_be_visible()
+    page.locator("#scanner .dialog-close").click()
+    assert snapshot(page)["id"] == previous["id"]
+    image = folder / "image25.jpg"
+    first = scan_into_solver(page, image)
     page.locator("#compare-photo").click()
     expect(page.locator("#scan-image")).to_be_visible()
-    page.locator("#compare-photo").click()
+    page.locator("#scan-compare [data-close]").click()
     page.locator("#crop-again").click()
     expect(page.locator("#outline")).to_be_visible()
+    page.locator("#scanner .dialog-close").first.click()
+    assert snapshot(page)["id"] == first["id"]
+    page.locator("#crop-again").click()
     page.locator("#crop-done").click()
-    expect(page.locator("#scan-review")).to_be_visible()
-    page.locator("#scanner [data-close]").click()
-    assert snapshot(page)["id"] == previous["id"]
-    page.locator("#scan").click()
-    page.locator("#camera").set_input_files(folder / "image25.jpg")
-    expect(page.locator("#review-board button")).to_have_count(81)
-    expected = "".join(
-        " ".join((folder / "image25.dat").read_text().splitlines()[2:]).split()
+    page.wait_for_function(
+        "id => !busy && state.id !== id && scanPreview?.id === state.id",
+        arg=first["id"],
     )
-    values = page.locator("#review-board button").all_text_contents()
-    wrong = [
-        i
-        for i, n in enumerate(values)
-        if (n if n.isdigit() else "0") != expected[i]
-    ]
+    expect(page.locator("#scanner")).not_to_be_visible()
+    expect(page.locator("#compare-photo")).to_be_visible()
+    assert not page.evaluate("isSolved()")
+    draft = scan_into_solver(page, image, "#camera")
+    expected = clues(folder, image.name)
+    reading = read_photo_cells(page)
+    wrong = [i for i, n in enumerate(reading["digits"]) if n != expected[i]]
     assert len(wrong) <= 2, wrong
-    for index in wrong:
-        number = int(expected[index])
-        if number:
-            page.locator("#brushes button").nth(number - 1).click()
-        else:
-            page.locator("#erase-scan").click()
-        page.locator("#review-board button").nth(index).click()
-    page.locator("#erase-scan").click()
-    page.locator("#review-board button").first.click()
-    page.locator("#undo-scan").click()
+    assert set(wrong) <= set(reading["uncertain"] + reading["conflicts"])
+    shoot(page, output, "web-autofill")
+    for width in [320, 390]:
+        page.set_viewport_size({"width": width, "height": 844})
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= innerWidth"
+        )
+        assert page.locator("#solve").bounding_box()["x"] >= 0
+    # Replace a recognized clue and deliberately create a duplicate. Nothing
+    # may be solved or lost. Undo must also restore low-confidence warnings.
+    cells = page.locator("#board .cell")
+    keypad = page.locator("#number-pad button")
+    row_pair = next(
+        pair
+        for r in range(0, 81, 9)
+        if len(
+            pair := [i for i in range(r, r + 9) if reading["digits"][i] != "0"]
+        )
+        > 1
+    )
+    a, b = row_pair[:2]
+    cells.nth(a).click()
+    keypad.nth(int(reading["digits"][b]) - 1).click()
+    expect(cells.nth(a)).to_have_class(re.compile("conflict"))
+    page.locator("#solve").click()
+    assert snapshot(page)["customPuzzle"]
+    expect(page.locator("#compare-photo")).to_be_visible()
+    page.locator("#undo").click()
+    assert read_photo_cells(page) == reading
+    # Keypad-first input works too; one tap must not arm a second overwrite.
+    if page.evaluate("preferences.rapidEntry"):
+        keypad.nth(3).click()
+        cells.first.click()
+        expect(cells.first).to_have_text("4")
+        cells.nth(1).click()
+        assert page.evaluate("state.history.length") == 1
+        page.locator("#undo").click()
+        assert read_photo_cells(page) == reading
+    # Draft and warning flags survive browser restart; the image does not.
+    page.reload()
+    resumed = snapshot(page)
+    assert resumed["id"] == draft["id"] and resumed["customPuzzle"]
+    expect(page.locator("#compare-photo")).not_to_be_visible()
+    assert read_photo_cells(page) == reading
+    repair_photo(page, reading["digits"], expected)
+    cells.first.click()
+    page.locator("#erase").click()
+    page.locator("#undo").click()
+    assert read_photo_cells(page)["digits"] == expected
     shoot(page, output, "web-scan")
-    page.locator("#solve-scan").click()
-    page.wait_for_function("state.kind === 'photo' && isSolved()")
-    solved = snapshot(page)
-    assert solved["kind"] == "photo" and solved["status"] == "revealed"
-    assert "".join(map(str, sum(solved["original"], []))) == expected
+    solved = solve_photo(page, expected, draft["original"])
     page.reload()
     wait_for_game(page)
     page.locator("#undo").click()
-    assert snapshot(page)["grid"] == solved["original"]
+    assert snapshot(page)["grid"] == solved["givens"]
     print(
-        "PASS offline Web Worker: photo, corners, cancel, compare, "
-        f"correct {len(wrong)} cells, solve, reload and undo"
+        "PASS offline Web Worker: camera/gallery -> editable auto-fill, "
+        "crop, cancel, compare, errors, resume, edit, Solve, reload, undo"
     )
 
 

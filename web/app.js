@@ -32,6 +32,18 @@ const timerElement = $('#timer');
 const state = {grid: [], seconds: 0, history: []};
 let toastTimeout;
 let armedDigit = null;
+let pickedCell = false;
+// Photos never enter snapshots, the undo stack, or the recovery journal.
+let scanPreview = null;
+const photoDraft = () => state.kind === 'photo' && state.customPuzzle;
+function showScanGuide() {
+  const marked = new Set(state.uncertain);
+  const digits = state.grid.flat();
+  digits.forEach((d, i) => {
+    if (d && cellPeers(i).some((peer) => digits[peer] === d)) marked.add(i);
+  });
+  setStatus(marked.size ? 'checkCells' : 'checkPhoto', {n: marked.size});
+}
 let preferences = {theme: 'midnight-garden', rapidEntry: true};
 let celebrationShown = false;
 let originalTheme = preferences.theme;
@@ -142,6 +154,7 @@ function snapshot() {
     usedSolve: state.usedSolve, customPuzzle: state.customPuzzle,
     savedAt: Date.now(), completedAt: state.completedAt, status: gameStatus(),
     beforeReveal: state.beforeReveal,
+    uncertain: [...state.uncertain],
   };
 }
 
@@ -226,7 +239,11 @@ function adopt(saved, message) {
   validated(saved);
   const page = ['manual', 'photo'].includes(saved.kind) ? 'solve' : saved.kind;
   activePage = page;
+  if (saved.id !== scanPreview?.id || !saved.customPuzzle) scanPreview = null;
   Object.assign(state, saved);
+  pickedCell = false;
+  state.uncertain = new Set(photoDraft() && Array.isArray(saved.uncertain) ?
+      saved.uncertain.filter((i) => Number.isInteger(i) && i >= 0 && i < 81) : []);
   state.revision = saved.revision ?? null;
   revisions = new Set([state.revision]);
   state.notes = Array.from({length: 81}, (_, i) => new Set(
@@ -251,7 +268,8 @@ function adopt(saved, message) {
   accumulated = lastTick = 0;
   updatePage();
   const label = isSolved() ? state.usedSolve ? 'solvedUndo' : 'complete' : message;
-  setStatus(label || 'restored', {date: state.dailyChallengeDate});
+  if (photoDraft()) showScanGuide();
+  else setStatus(label || 'restored', {date: state.dailyChallengeDate});
   render();
   animateReveal();
   tick();
@@ -270,12 +288,13 @@ function generated(level, day = null) {
   };
 }
 
-function draft(grid = null) {
+function draft(grid = null, uncertain = []) {
   const kind = grid ? 'photo' : 'manual';
   return {
     id: kind + ':' + uniqueId(), kind, version: 'input', dailyChallengeDate: null,
     original: grid ? cloneGrid(grid) : emptyGrid(), grid: grid || emptyGrid(),
-    givens: emptyGrid(), solution: emptyGrid(), customPuzzle: true, selected: 0,
+    givens: emptyGrid(), solution: emptyGrid(), customPuzzle: true,
+    uncertain, selected: uncertain[0] ?? 0,
     usedSolve: false, completedAt: null,
   };
 }
@@ -432,7 +451,10 @@ function render(popIndex = -1) {
     const related = row === selectedRow || col === selectedCol || (Math.floor(row / 3) === Math.floor(selectedRow / 3) && Math.floor(col / 3) === Math.floor(selectedCol / 3));
     const conflict = Boolean(value && cellPeers(index).some((peer) => state.grid[Math.floor(peer / 9)][peer % 9] === value));
     button.className = ['cell', state.givens[row][col] ? 'given' : value ? 'entry' : '', index === state.selected ? 'selected' : '', related ? 'related' : '', selectedValue && value === selectedValue ? 'same' : '', conflict ? 'conflict' : '', !value && state.notes[index].size ? 'note' : '', index === popIndex ? 'entered' : ''].filter(Boolean).join(' ');
-    button.textContent = value || '';
+    const marked = photoDraft() && state.uncertain.has(index);
+    button.classList.toggle('uncertain', marked);
+    if (photoDraft() && value) button.classList.replace('entry', 'given');
+    button.textContent = value || (marked ? '?' : '');
     if (!value && state.notes[index].size) {
       for (let digit = 1; digit <= 9; digit++) {
         const mark = document.createElement('span');
@@ -444,9 +466,10 @@ function render(popIndex = -1) {
     button.classList.toggle('armed-target', Boolean(armedDigit && !value && !state.givens[row][col]));
     button.setAttribute('aria-selected', String(index === state.selected));
     const position = translate('cellPosition', {row: row + 1, column: col + 1});
-    const type = state.givens[row][col] ? 'puzzle' : value ? 'yours' : 'notes';
+    const type = state.givens[row][col] || photoDraft() ? 'puzzle' : value ? 'yours' : 'notes';
     button.setAttribute('aria-label', position + (button.textContent ?
-        ' · ' + translate(type) + ' ' + button.textContent : ''));
+        ' · ' + translate(type) + ' ' + button.textContent : '') +
+        (marked || conflict ? ' · ' + translate('uncertain') : ''));
   }
   const counts = Array(10).fill(0); state.grid.flat().forEach((value) => { if (value) counts[value]++; });
   [...numberPad.children].forEach((button, index) => {
@@ -463,7 +486,12 @@ function render(popIndex = -1) {
   $('#undo').disabled = !state.history.length && !state.beforeReveal;
   $('#favorite').textContent = state.favorite ? '♥' : '♡';
   $('#favorite').setAttribute('aria-pressed', String(state.favorite));
-  $('#entry-help').textContent = preferences.rapidEntry
+  const canCompare = photoDraft() && state.id === scanPreview?.id;
+  $('#scan-tools').hidden = !canCompare;
+  $('.board-legend').hidden = Boolean(canCompare);
+  $('#entry-help').textContent = photoDraft() && !armedDigit
+    ? translate('repairHelp')
+    : preferences.rapidEntry
     ? (armedDigit ? translate('quickArmed', {n: armedDigit}) : translate('quickHelp'))
     : translate('selectThenNumber');
   $('#progress-label').textContent = translate('filled', {n: filled});
@@ -475,6 +503,7 @@ function animateReveal() {
 function selectCell(index) {
   if (busy) return;
   state.selected = index;
+  pickedCell = photoDraft();
   if (!isSolved() && preferences.rapidEntry && armedDigit) {
     enter(armedDigit, index);
     return;
@@ -483,12 +512,22 @@ function selectCell(index) {
 }
 function chooseNumber(value) {
   if (busy || isSolved()) return;
-  if (preferences.rapidEntry) {
+  if (preferences.rapidEntry && !(photoDraft() && pickedCell)) {
     armedDigit = armedDigit === value ? null : value;
     render();
     return;
   }
   enter(value);
+}
+function rememberCell(index, value) {
+  state.history.push({type: 'cell', index, value, notes: [...state.notes[index]],
+    marked: state.uncertain.delete(index)});
+  if (photoDraft()) {
+    // A photo correction is one-shot, whether the player starts with
+    // the keypad or with a clue. Never overwrite the next tap by accident.
+    armedDigit = null;
+    pickedCell = false;
+  }
 }
 function enter(value, index = state.selected) {
   if (busy || isSolved()) return;
@@ -498,10 +537,10 @@ function enter(value, index = state.selected) {
   if (state.givens[row][col]) { render(); return; }
   if (state.noteMode) {
     if (state.grid[row][col]) { render(); return; }
-    state.history.push({type: 'cell', index, value: state.grid[row][col], notes: [...state.notes[index]]});
+    rememberCell(index, state.grid[row][col]);
     if (state.notes[index].has(value)) state.notes[index].delete(value); else state.notes[index].add(value);
   } else {
-    state.history.push({type: 'cell', index, value: state.grid[row][col], notes: [...state.notes[index]]});
+    rememberCell(index, state.grid[row][col]);
     state.grid[row][col] = value; state.notes[index].clear();
     const button = boardElement.children[index]; button.animate([{transform:'scale(.8)',opacity:.5},{transform:'scale(1)',opacity:1}],{duration:250,easing:'cubic-bezier(.2,.9,.3,1.4)'});
     if (!valid(state.grid)) { setStatus('conflict'); button.classList.add('conflict'); }
@@ -513,6 +552,7 @@ function enter(value, index = state.selected) {
       showToast(translate('completeToast'));
       celebrate();
     }
+    else if (photoDraft()) showScanGuide();
     else setStatus('nextStep');
   }
   save(true); render(index);
@@ -541,8 +581,12 @@ function erase() {
   if (state.history.length >= 80) state.history.shift();
   const index = state.selected, row = Math.floor(index / 9), col = index % 9;
   if (state.givens[row][col]) { render(); return; }
-  state.history.push({type: 'cell', index, value: state.grid[row][col], notes: [...state.notes[index]]});
-  state.grid[row][col] = 0; state.notes[index].clear(); save(true); render();
+  rememberCell(index, state.grid[row][col]);
+  state.grid[row][col] = 0;
+  state.notes[index].clear();
+  if (photoDraft()) showScanGuide();
+  save(true);
+  render();
 }
 function undo() {
   if (busy) return;
@@ -564,9 +608,14 @@ function undo() {
     state.grid[row][col] = previous.value;
     state.notes[previous.index] = new Set(previous.notes);
     state.selected = previous.index;
+    if (previous.marked) state.uncertain.add(previous.index);
   }
   tick();
-  setStatus('undone');
+  pickedCell = false;
+  if (photoDraft()) {
+    armedDigit = null;
+    showScanGuide();
+  } else setStatus('undone');
   save(true); render();
 }
 function solvePuzzle() {
@@ -610,6 +659,8 @@ function solvePuzzle() {
   state.grid = cloneGrid(state.solution);
   state.notes = Array.from({length: 81}, () => new Set());
   state.noteMode = false; armedDigit = null;
+  scanPreview = null;
+  pickedCell = false;
   state.usedSolve = true;
   $('#notes').classList.remove('active');
   setStatus('solvedUndo');
@@ -812,6 +863,7 @@ $('#settings-form').addEventListener('submit', (event) => {
   preferences.theme = pendingTheme;
   preferences.rapidEntry = $('#rapid-entry').checked;
   armedDigit = null;
+  pickedCell = false;
   savePreferences();
   render();
   setStatus('settingsSaved');
@@ -825,6 +877,7 @@ window.addEventListener('keydown', (event) => {
       (event.target.closest('dialog') ||
        ['INPUT', 'SELECT', 'TEXTAREA'].includes(event.target.tagName))) return;
   const row = Math.floor(state.selected / 9), col = state.selected % 9;
+  if (event.key.startsWith('Arrow')) pickedCell = photoDraft();
   if (event.key === 'ArrowUp') { event.preventDefault(); state.selected = ((row + 8) % 9) * 9 + col; render(); }
   else if (event.key === 'ArrowDown') { event.preventDefault(); state.selected = ((row + 1) % 9) * 9 + col; render(); }
   else if (event.key === 'ArrowLeft') { event.preventDefault(); state.selected = row * 9 + (col + 8) % 9; render(); }

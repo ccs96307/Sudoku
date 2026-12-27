@@ -73,6 +73,10 @@
         <div class="timer" id="timer" aria-label="Elapsed time" data-i18n-aria="timer">00:00</div>
       </div>
       <div class="board-legend" aria-label="Number colors" data-i18n-aria="numberColors"><span><i class="legend-given">8</i> <span data-i18n="puzzle">PUZZLE</span></span><span><i class="legend-entry">8</i> <span data-i18n="yours">YOURS</span></span></div>
+      <div class="scan-tools" id="scan-tools" hidden>
+        <button id="compare-photo" data-i18n="viewPhoto"></button>
+        <button id="crop-again" data-i18n="recrop"></button>
+      </div>
       <div id="board" class="board" role="grid" aria-label="Sudoku board" data-i18n-aria="board"></div>
       <div class="status" id="status" role="status" aria-live="polite">A fresh page. Take your time.</div>
       <p class="entry-help" id="entry-help"></p>
@@ -178,20 +182,10 @@
         <button class="new-game" id="crop-done" data-i18n="readClues"></button>
       </div>
     </div>
-    <div id="scan-review" hidden>
-      <canvas id="scan-image" data-i18n-aria="viewPhoto" hidden></canvas>
-      <div id="review-board"></div>
-      <div class="review-tools">
-        <button id="compare-photo" data-i18n="viewPhoto"></button>
-        <button id="crop-again" data-i18n="recrop"></button>
-        <button id="undo-scan" data-i18n="undo"></button>
-        <button id="erase-scan" data-i18n="erase"></button>
-      </div>
-      <div class="number-pad" id="brushes"></div>
-      <p class="legend" data-i18n="repairHelp"></p>
+    <div id="scan-compare" hidden>
+      <canvas id="scan-image" data-i18n-aria="viewPhoto"></canvas>
       <div class="dialog-bar">
-        <button class="new-game" id="import-scan" data-i18n="import"></button>
-        <button class="new-game" id="solve-scan" data-i18n="solve"></button>
+        <button class="new-game" data-close data-i18n="editClues"></button>
       </div>
     </div>
   </dialog>

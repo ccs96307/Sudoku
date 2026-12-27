@@ -4,80 +4,26 @@
   const dialog = $('#scanner');
   const preview = $('#scan-image');
   const outline = $('#outline');
-  const board = $('#review-board');
-  const photo = document.createElement('canvas');
-  const tools = $('#brushes');
+  let photo;
   const message = $('#scan-message');
   let worker;
   let generation = 0;
   let coordinates;
   let dragging = -1;
-  let brush = 1;
-  let digits;
-  let uncertain;
-  let history;
 
   function stage(id, caption) {
-    for (const node of ['scan-source', 'scan-crop', 'scan-review']) {
+    for (const node of ['scan-source', 'scan-crop', 'scan-compare']) {
       $('#' + node).hidden = node !== id;
     }
     message.textContent = translate(caption);
+    $('#scan-title').textContent =
+        translate(id === 'scan-compare' ? 'viewPhoto' : 'scan');
     dialog.scrollTop = 0;
   }
 
-  function compare(show) {
-    preview.hidden = !show;
-    board.hidden = show;
-    $('#compare-photo').textContent = translate(show ? 'editClues' : 'viewPhoto');
-  }
-
-  function pick(value) {
-    brush = value;
-    compare(false);
-    for (const button of tools.children) {
-      button.classList.toggle('armed', Number(button.textContent) === value);
-    }
-    $('#erase-scan').setAttribute('aria-pressed', String(!value));
-  }
-
-  function renderReview() {
-    const marked = new Set(uncertain);
-    let conflict = false;
-    [...board.children].forEach((cell, i) => {
-      const digit = digits[i];
-      const bad = digit && cellPeers(i).some((peer) => digits[peer] === digit);
-      if (bad) {
-        conflict = true;
-        marked.add(i);
-      }
-      cell.className = bad ? 'bad' : uncertain.has(i) ? 'uncertain' : '';
-      cell.textContent = digit || (uncertain.has(i) ? '?' : '');
-      cell.setAttribute('aria-label', translate('cellPosition', {
-        row: Math.floor(i / 9) + 1, column: i % 9 + 1,
-      }) + ' ' + cell.textContent);
-    });
-    message.textContent = marked.size ? translate('checkCells', {n: marked.size}) :
-        translate('checkPhoto');
-    $('#undo-scan').disabled = !history.length;
-    $('#import-scan').disabled = !digits.some(Boolean);
-    $('#solve-scan').disabled = conflict || !digits.some(Boolean);
-  }
-
-  function review(result) {
-    digits = result.digits;
-    uncertain = new Set(result.uncertain);
-    history = [];
-    board.replaceChildren();
-    for (let i = 0; i < 81; i++) {
-      const cell = element('button');
-      cell.dataset.index = i;
-      cell.addEventListener('click', () => {
-        history.push({i, value: digits[i], marked: uncertain.delete(i)});
-        digits[i] = brush;
-        renderReview();
-      });
-      board.append(cell);
-    }
+  function compare() {
+    if (scanPreview?.id !== state.id || !photoDraft()) return;
+    const result = scanPreview.result;
     const n = result.size;
     preview.width = preview.height = n;
     const context = preview.getContext('2d');
@@ -88,9 +34,27 @@
       pixels.data[4 * i + 3] = 255;
     }
     context.putImageData(pixels, 0, 0);
-    stage('scan-review', 'checkPhoto');
-    pick(1);
-    renderReview();
+    stage('scan-compare', 'repairHelp');
+    openDialog('#scanner');
+  }
+
+  // No import confirmation and no automatic answer. The same editable
+  // board, history, validation and Solve button as manual entry take over.
+  async function fillSolver(result) {
+    if (!result.digits.some(Boolean)) {
+      stage('scan-source', 'scanError');
+      return;
+    }
+    const grid = Array.from({length: 9}, (_, i) =>
+      result.digits.slice(i * 9, i * 9 + 9));
+    const game = draft(grid, result.uncertain);
+    const capture = {id: game.id, photo, result};
+    dialog.close();
+    await switchPuzzle(() => game, 'checkPhoto');
+    if (state.id === game.id && photoDraft()) {
+      scanPreview = capture;
+      render();
+    }
   }
 
   function drawCorners() {
@@ -154,19 +118,22 @@
     stage(null, 'scanBusy');
     const {width, height} = photo;
     const pixels = photo.getContext('2d').getImageData(0, 0, width, height).data.buffer;
-    worker = new Worker('./scan-worker.js');
-    worker.onerror = () => {
-      worker.terminate();
-      stage('scan-source', 'scanError');
+    const token = ++generation;
+    worker?.terminate();
+    const task = worker = new Worker('./scan-worker.js');
+    task.onerror = () => {
+      task.terminate();
+      if (token === generation && dialog.open) stage('scan-source', 'scanError');
     };
-    worker.onmessage = ({data}) => {
-      worker.terminate();
+    task.onmessage = ({data}) => {
+      task.terminate();
+      if (token !== generation || !dialog.open) return;
       if (data.failed) return stage('scan-source', 'scanError');
       coordinates = data.outline || coordinates;
-      if (data.detected) review(data);
+      if (data.detected) fillSolver(data);
       else crop();
     };
-    worker.postMessage({width, height, pixels, corners: manual ? coordinates : null},
+    task.postMessage({width, height, pixels, corners: manual ? coordinates : null},
         [pixels]);
   }
 
@@ -182,6 +149,7 @@
       try {
         if (token !== generation || !dialog.open) return;
         const ratio = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+        photo = document.createElement('canvas');
         photo.width = Math.round(bitmap.width * ratio);
         photo.height = Math.round(bitmap.height * ratio);
         if (Math.min(photo.width, photo.height) < 90) throw new Error('Too small');
@@ -199,12 +167,6 @@
     }
   }
 
-  async function confirm(solve) {
-    const grid = Array.from({length: 9}, (_, i) => digits.slice(i * 9, i * 9 + 9));
-    dialog.close();
-    if (await switchPuzzle(() => draft(grid), 'manualReady') && solve) solvePuzzle();
-  }
-
   $('#scan').addEventListener('click', () => {
     stage('scan-source', 'photoHelp');
     openDialog('#scanner');
@@ -218,31 +180,23 @@
       }
     });
   }
-  for (let i = 1; i <= 9; i++) {
-    const button = element('button', i);
-    button.addEventListener('click', () => pick(i));
-    tools.append(button);
-  }
-  $('#erase-scan').addEventListener('click', () => pick(0));
-  $('#undo-scan').addEventListener('click', () => {
-    const old = history.pop();
-    digits[old.i] = old.value;
-    if (old.marked) uncertain.add(old.i);
-    compare(false);
-    renderReview();
+  $('#compare-photo').addEventListener('click', compare);
+  $('#crop-again').addEventListener('click', () => {
+    if (scanPreview?.id !== state.id || !photoDraft()) return;
+    photo = scanPreview.photo;
+    coordinates = scanPreview.result.outline.map(([x, y]) => [x, y]);
+    crop();
+    openDialog('#scanner');
   });
-  $('#compare-photo').addEventListener('click', () => compare(preview.hidden));
-  $('#crop-again').addEventListener('click', crop);
   $('#crop-done').addEventListener('click', () => recognize(true));
   $('#scanner [data-retry]').addEventListener('click', () =>
     stage('scan-source', 'photoHelp'));
-  $('#import-scan').addEventListener('click', () => confirm(false));
-  $('#solve-scan').addEventListener('click', () => confirm(true));
   dialog.addEventListener('close', () => {
+    if (dialog.open) return;
     generation++;
     worker?.terminate();
-    photo.width = outline.width = preview.width = 0;
-    coordinates = digits = uncertain = history = null;
-    board.replaceChildren();
+    worker = photo = coordinates = null;
+    outline.width = preview.width = 0;
+    dragging = -1;
   });
 })();

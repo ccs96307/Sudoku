@@ -69,7 +69,7 @@ const messages = {
     "challengeTitle": "One day,<br><em>one grid.</em>",
     "challengeDescription": "A fresh puzzle at each level, every day. Choose a date to revisit a previous challenge.",
     "solveTitle": "Your grid,<br><em>your way.</em>",
-    "solveDescription": "Type the clues on a blank board or scan a printed puzzle. Check the digits, then choose Solve.",
+    "solveDescription": "Type the clues or scan a printed puzzle to fill this board. Edit any digit, then choose Solve.",
     "startChallenge": "Open today’s puzzle",
     "enterPuzzle": "Blank board",
     "dailyStatus": "Daily challenge · {date}",
@@ -120,13 +120,13 @@ const messages = {
     "viewPhoto": "View photo",
     "editClues": "Edit clues",
     "recrop": "Corners",
-    "repairHelp": "Choose a number or Erase, then tap a cell.",
-    "import": "Use clues",
-    "photoHelp": "Include all four corners of a printed puzzle. Photos are processed on this device.",
+    "repairHelp": "Tap a cell, then choose a digit or Erase.",
+    "uncertain": "Check this cell",
+    "photoHelp": "Include all four corners. Printed clues fill the solver automatically, on this device.",
     "scanBusy": "Reading printed clues…",
     "scanError": "Cannot read this image. Try another JPEG or PNG up to 32 MiB.",
-    "checkCells": "Compare with the photo · {n} cells marked for review.",
-    "checkPhoto": "Compare all the clues with the photo."
+    "checkCells": "Highlighted cells: {n}. Check them before Solve.",
+    "checkPhoto": "Edit any clue, then choose Solve."
   },
   "zh": {
     "privacy": "隱私權政策",
@@ -196,7 +196,7 @@ const messages = {
     "challengeTitle": "一天，<br><em>一題。</em>",
     "challengeDescription": "每天每個難度都有一道新題。從日曆選取日期，隨時回到之前的挑戰。",
     "solveTitle": "你的題，<br><em>一起解。</em>",
-    "solveDescription": "在空白盤輸入題目或匯入紙本照片。核對數字後，按「一鍵解題」。",
+    "solveDescription": "手動輸入，或拍照讓解題器自動填入每格數字。可以直接修改，再按「一鍵解題」。",
     "startChallenge": "開啟今日題目",
     "enterPuzzle": "空白盤",
     "dailyStatus": "每日挑戰 · {date}",
@@ -247,13 +247,13 @@ const messages = {
     "viewPhoto": "對照原圖",
     "editClues": "繼續校正",
     "recrop": "調整四角",
-    "repairHelp": "選擇數字或清除，再點格子即可修改。",
-    "import": "載入題目",
-    "photoHelp": "拍下完整印刷棋盤與四角。照片只在本機處理。",
+    "repairHelp": "點選任一格，再選數字或清除。",
+    "uncertain": "請核對這一格",
+    "photoHelp": "請拍入完整印刷棋盤與四角。辨識只在本機進行，數字會自動填入解題器。",
     "scanBusy": "正在辨識題目…",
     "scanError": "無法讀取，請選擇 32 MiB 以下的 JPEG 或 PNG。",
-    "checkCells": "請對照原圖，檢查標記的 {n} 格。",
-    "checkPhoto": "請對照原圖確認所有題目數字。"
+    "checkCells": "請核對標記的 {n} 格，再按「一鍵解題」。",
+    "checkPhoto": "已自動填入。修改後按「一鍵解題」。"
   }
 };
 let language = navigator.language?.toLowerCase().startsWith('zh') ? 'zh' : 'en';
