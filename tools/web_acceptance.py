@@ -539,11 +539,18 @@ def test_scan(page, folder, output):
     page.locator("#undo").click()
     assert read_photo_cells(page)["digits"] == expected
     shoot(page, output, "web-scan")
+    corrected = read_photo_cells(page)
+    assert corrected["uncertain"], "Fixture should retain unedited warnings"
     solved = solve_photo(page, expected, draft["original"])
     page.reload()
     wait_for_game(page)
+    assert not read_photo_cells(page)["uncertain"]
     page.locator("#undo").click()
     assert snapshot(page)["grid"] == solved["givens"]
+    assert read_photo_cells(page) == corrected
+    page.reload()
+    wait_for_game(page)
+    assert read_photo_cells(page) == corrected
     print(
         "PASS offline Web Worker: camera/gallery -> editable auto-fill, "
         "crop, cancel, compare, errors, resume, edit, Solve, reload, undo"

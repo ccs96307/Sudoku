@@ -242,7 +242,9 @@ function adopt(saved, message) {
   if (saved.id !== scanPreview?.id || !saved.customPuzzle) scanPreview = null;
   Object.assign(state, saved);
   pickedCell = false;
-  state.uncertain = new Set(photoDraft() && Array.isArray(saved.uncertain) ?
+  // Revealed photos retain their review marks for Undo after a reload.
+  // Only the editable draft renders them; no photo data is persisted.
+  state.uncertain = new Set(saved.kind === 'photo' && Array.isArray(saved.uncertain) ?
       saved.uncertain.filter((i) => Number.isInteger(i) && i >= 0 && i < 81) : []);
   state.revision = saved.revision ?? null;
   revisions = new Set([state.revision]);
