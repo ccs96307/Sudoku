@@ -1,8 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
-import '../lib/generator/rating.dart';
-import '../lib/sudoku_engine.dart';
+import 'package:still_sudoku/generator/rating.dart';
+import 'package:still_sudoku/sudoku_engine.dart';
 
 /// Writes one verified result per line for the independent Node comparison.
 void main(List<String> args) {

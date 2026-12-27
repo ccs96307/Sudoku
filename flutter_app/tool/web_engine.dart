@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:js_interop';
 
-import '../lib/generator/generator.dart';
+import 'package:still_sudoku/generator/generator.dart';
 
 @JS('globalThis.stillPuzzle')
 external set _install(JSFunction callback);
