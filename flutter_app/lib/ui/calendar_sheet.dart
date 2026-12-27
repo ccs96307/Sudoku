@@ -138,7 +138,15 @@ class _CalendarSheetState extends State<CalendarSheet> {
                     : () => _move(-1),
                 icon: const Icon(Icons.chevron_left_rounded),
               ),
-              Text(heading, style: Theme.of(context).textTheme.titleMedium),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    heading,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+              ),
               IconButton(
                 tooltip: t('Next month', '下個月'),
                 onPressed: civilDate(next).compareTo(today) <= 0
@@ -212,17 +220,24 @@ class _CalendarSheetState extends State<CalendarSheet> {
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Text(
-                              '$n',
-                              style: TextStyle(
-                                fontWeight: isToday
-                                    ? FontWeight.bold
-                                    : FontWeight.normal,
-                                color: isToday
-                                    ? colors.onPrimary
-                                    : enabled
-                                    ? colors.onSurface
-                                    : colors.onSurface.withValues(alpha: .28),
+                            Flexible(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  '$n',
+                                  style: TextStyle(
+                                    fontWeight: isToday
+                                        ? FontWeight.bold
+                                        : FontWeight.normal,
+                                    color: isToday
+                                        ? colors.onPrimary
+                                        : enabled
+                                        ? colors.onSurface
+                                        : colors.onSurface.withValues(
+                                            alpha: .28,
+                                          ),
+                                  ),
+                                ),
                               ),
                             ),
                             if (status != null)

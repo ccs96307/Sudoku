@@ -39,6 +39,11 @@ class SudokuPalette {
 
   bool get isLight => background.computeLuminance() > 0.45;
 
+  // Keep peers visible across both light and dark palettes without
+  // changing the text colors or reducing the selected cell's contrast.
+  Color get peerHighlight => Color.lerp(panel, accent, .17)!;
+  Color get matchHighlight => Color.lerp(panel, accent, .28)!;
+
   static Color color(String value) =>
       Color(int.parse(value.substring(1), radix: 16) | 0xFF000000);
 

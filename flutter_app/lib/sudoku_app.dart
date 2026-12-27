@@ -57,7 +57,6 @@ class SudokuHome extends StatefulWidget {
 
 class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
   static const _storageKey = 'still_sudoku_state_v1';
-  final _prefs = SharedPreferencesAsync();
   final _focusNode = FocusNode();
   final _imagePicker = ImagePicker();
   SudokuPalette _palette = SudokuPalette.all.first;
@@ -164,7 +163,9 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
       _store = db;
       if (await db.setting('migrated') == null) {
         await db.migrate(
-          widget.store == null ? await _prefs.getString(_storageKey) : null,
+          widget.store == null
+              ? await SharedPreferencesAsync().getString(_storageKey)
+              : null,
         );
       }
       final settings = await db.setting('preferences');
@@ -829,12 +830,13 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
       setState(() => _armedDigit = null);
     } else if (key == LogicalKeyboardKey.backspace ||
         key == LogicalKeyboardKey.delete ||
-        key == LogicalKeyboardKey.digit0) {
+        key == LogicalKeyboardKey.digit0 ||
+        key == LogicalKeyboardKey.numpad0) {
       _erase();
     } else {
       for (var digit = 1; digit <= 9; digit++) {
-        if (key.keyId == 0x30 + digit ||
-            key.keyId == 0x100000000 + 0x300 + digit) {
+        if (key.keyId == LogicalKeyboardKey.digit0.keyId + digit ||
+            key.keyId == LogicalKeyboardKey.numpad0.keyId + digit) {
           _enter(digit);
           break;
         }
@@ -897,23 +899,37 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
             onKeyEvent: _onKey,
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final usable =
-                    (constraints.maxHeight - (_info!.solver ? 371 : 323)).clamp(
-                      270.0,
-                      580.0,
-                    );
+                final tight = constraints.maxHeight < 630;
+                // Both modes use two action rows, even on a 16:9 phone.
+                // Keep the entire keypad reachable without shrinking the
+                // board indefinitely when the user increases text size.
+                final usable = (constraints.maxHeight - (tight ? 279 : 323))
+                    .clamp(252.0, 580.0);
                 final width = (constraints.maxWidth - 28).clamp(0.0, usable);
                 return Center(
                   child: SingleChildScrollView(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    padding: EdgeInsets.symmetric(vertical: tight ? 2 : 6),
                     child: SizedBox(
                       width: width,
                       child: Column(
                         children: [
-                          _brandBar(),
-                          _modes(),
-                          const SizedBox(height: 7),
-                          _gamePanel(compact: true),
+                          if (tight)
+                            IconButtonTheme(
+                              data: IconButtonThemeData(
+                                style: IconButton.styleFrom(
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  minimumSize: const Size.square(40),
+                                  padding: const EdgeInsets.all(6),
+                                ),
+                              ),
+                              child: _brandBar(),
+                            )
+                          else
+                            _brandBar(),
+                          _modes(tight: tight),
+                          SizedBox(height: tight ? 3 : 7),
+                          _gamePanel(tight: tight),
                         ],
                       ),
                     ),
@@ -1032,7 +1048,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
     ],
   );
 
-  Widget _modes() => Container(
+  Widget _modes({required bool tight}) => Container(
     decoration: BoxDecoration(
       color: _palette.panel,
       borderRadius: BorderRadius.circular(14),
@@ -1073,7 +1089,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                         color: selected ? _palette.accent : Colors.transparent,
                         borderRadius: BorderRadius.circular(12),
                       ),
-                      height: 38,
+                      height: tight ? 34 : 38,
                       padding: const EdgeInsets.symmetric(horizontal: 5),
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
@@ -1103,7 +1119,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
     ),
   );
 
-  Widget _gamePanel({bool compact = false}) {
+  Widget _gamePanel({required bool tight}) {
     final date = _info!.kind == GameKind.daily ? _info!.day : null;
     final name = _info!.solver ? t.kind(_info!.kind) : t.level(_difficulty);
     return Column(
@@ -1144,13 +1160,25 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: tight ? 4 : 8),
         _board(),
-        const SizedBox(height: 9),
-        _numberPad(compact: true),
-        const SizedBox(height: 5),
+        SizedBox(height: tight ? 5 : 9),
+        _numberPad(tight: tight),
+        SizedBox(height: tight ? 3 : 5),
         Row(
           children: [
+            if (_info!.solver)
+              Expanded(
+                flex: 3,
+                child: _actionButton(
+                  Icons.document_scanner_rounded,
+                  t.photo,
+                  _scanPuzzle,
+                  key: const Key('scan'),
+                  active: true,
+                  tight: tight,
+                ),
+              ),
             if (!_info!.solver)
               Expanded(
                 child: _actionButton(
@@ -1159,7 +1187,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                   _togglePencil,
                   active: _pencil,
                   enabled: !_isSolved,
-                  compact: true,
+                  tight: tight,
                 ),
               ),
             if (!_info!.solver)
@@ -1169,25 +1197,27 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                   t.hint,
                   _hint,
                   enabled: !_isSolved,
-                  compact: true,
+                  tight: tight,
                 ),
               ),
             Expanded(
+              flex: _info!.solver ? 2 : 1,
               child: _actionButton(
                 Icons.backspace_outlined,
                 t.erase,
                 _erase,
                 enabled: !_isSolved,
-                compact: true,
+                tight: tight,
               ),
             ),
             Expanded(
+              flex: _info!.solver ? 2 : 1,
               child: _actionButton(
                 Icons.undo_rounded,
                 t.undo,
                 _undo,
                 enabled: _history.isNotEmpty || _beforeReveal != null,
-                compact: true,
+                tight: tight,
               ),
             ),
           ],
@@ -1212,6 +1242,9 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                   size: 18,
                 ),
                 style: OutlinedButton.styleFrom(
+                  tapTargetSize: tight
+                      ? MaterialTapTargetSize.shrinkWrap
+                      : null,
                   padding: const EdgeInsets.symmetric(horizontal: 6),
                 ),
                 label: FittedBox(
@@ -1232,21 +1265,18 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                 key: const Key('solve'),
                 onPressed: _isSolved ? null : _solve,
                 icon: const Icon(Icons.auto_awesome_rounded, size: 18),
-                label: Text(t.solve),
+                style: FilledButton.styleFrom(
+                  tapTargetSize: tight
+                      ? MaterialTapTargetSize.shrinkWrap
+                      : null,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                ),
+                label: FittedBox(fit: BoxFit.scaleDown, child: Text(t.solve)),
               ),
             ),
           ],
         ),
-        if (_info!.solver)
-          SizedBox(
-            width: double.infinity,
-            child: TextButton.icon(
-              key: const Key('scan'),
-              onPressed: _scanPuzzle,
-              icon: const Icon(Icons.document_scanner_rounded),
-              label: Text(t.photo),
-            ),
-          ),
+        if (tight) const SizedBox(height: 4),
         AnimatedSwitcher(
           duration: const Duration(milliseconds: 180),
           child: Text(
@@ -1315,6 +1345,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                 child: GestureDetector(
                   key: ValueKey('cell-$index'),
                   onTap: () {
+                    if (!_canPlay) return;
                     setState(() => _selected = index);
                     if (_rapidEntry && _armedDigit != null) {
                       _enter(_armedDigit!);
@@ -1330,9 +1361,9 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                           : selected
                           ? _palette.accent
                           : same
-                          ? _palette.same
+                          ? _palette.matchHighlight
                           : related
-                          ? _palette.related
+                          ? _palette.peerHighlight
                           : _palette.panel,
                       border: Border(
                         left: BorderSide(
@@ -1451,7 +1482,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
           ],
         );
 
-  Widget _numberPad({bool compact = false}) => Row(
+  Widget _numberPad({required bool tight}) => Row(
     children: [
       for (var digit = 1; digit <= 9; digit++)
         Expanded(
@@ -1472,7 +1503,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
               borderRadius: BorderRadius.circular(10),
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 160),
-                height: compact ? 40 : 48,
+                height: tight ? 36 : 40,
                 decoration: BoxDecoration(
                   color: _armedDigit == digit
                       ? _palette.accent
@@ -1491,7 +1522,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                       color: _armedDigit == digit
                           ? _palette.accentInk
                           : _palette.text,
-                      fontSize: compact ? 16 : 18,
+                      fontSize: 16,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -1507,23 +1538,22 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
     IconData icon,
     String label,
     VoidCallback action, {
+    Key? key,
     bool active = false,
     bool enabled = true,
-    bool compact = false,
+    required bool tight,
   }) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 2),
     child: OutlinedButton(
-      key: ValueKey(icon),
+      key: key ?? ValueKey(icon),
       onPressed: enabled ? action : null,
       style: OutlinedButton.styleFrom(
         foregroundColor: active ? _palette.accent : _palette.text,
         side: BorderSide(color: active ? _palette.accent : _palette.line),
-        padding: EdgeInsets.symmetric(
-          horizontal: compact ? 6 : 12,
-          vertical: compact ? 5 : 10,
-        ),
+        tapTargetSize: tight ? MaterialTapTargetSize.shrinkWrap : null,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
         backgroundColor: active ? _palette.related : null,
-        textStyle: TextStyle(fontSize: compact ? 12 : 14),
+        textStyle: const TextStyle(fontSize: 12),
       ),
       child: FittedBox(
         fit: BoxFit.scaleDown,
@@ -1598,9 +1628,13 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                 children: [
                   ListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: Text(
-                      t('Language', '語言'),
-                      style: TextStyle(color: _palette.text),
+                    title: FittedBox(
+                      alignment: Alignment.centerLeft,
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        t('Language', '語言'),
+                        style: TextStyle(color: _palette.text),
+                      ),
                     ),
                     trailing: TextButton(
                       key: const Key('language'),
@@ -1678,25 +1712,30 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
-                                children: [
-                                  for (final swatch in [
-                                    palette.background,
-                                    palette.accent,
-                                    palette.given,
-                                    palette.entry,
-                                  ])
-                                    Container(
-                                      width: 12,
-                                      height: 12,
-                                      margin: const EdgeInsets.only(right: 3),
-                                      decoration: BoxDecoration(
-                                        color: swatch,
-                                        shape: BoxShape.circle,
-                                        border: Border.all(color: palette.line),
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Row(
+                                  children: [
+                                    for (final swatch in [
+                                      palette.background,
+                                      palette.accent,
+                                      palette.given,
+                                      palette.entry,
+                                    ])
+                                      Container(
+                                        width: 12,
+                                        height: 12,
+                                        margin: const EdgeInsets.only(right: 3),
+                                        decoration: BoxDecoration(
+                                          color: swatch,
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: palette.line,
+                                          ),
+                                        ),
                                       ),
-                                    ),
-                                ],
+                                  ],
+                                ),
                               ),
                               const Spacer(),
                               Container(
@@ -1713,12 +1752,19 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                                       MainAxisAlignment.spaceAround,
                                   children: [
                                     for (final value in ['1', '5', '9'])
-                                      Text(
-                                        value,
-                                        style: TextStyle(
-                                          color: palette.given,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w800,
+                                      Flexible(
+                                        child: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Text(
+                                            value,
+                                            style: TextStyle(
+                                              color: value == '5'
+                                                  ? palette.entry
+                                                  : palette.given,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
                                         ),
                                       ),
                                   ],
