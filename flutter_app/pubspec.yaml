@@ -10,7 +10,6 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  google_mlkit_text_recognition: ^0.16.0
   image: ^4.13.1
   image_cropper: ^12.2.1
   image_picker: ^1.2.3
@@ -27,3 +26,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/digits.bin

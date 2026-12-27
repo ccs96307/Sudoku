@@ -14,6 +14,7 @@ import 'ui/calendar_sheet.dart';
 import 'ui/labels.dart';
 import 'ui/library_sheet.dart';
 import 'puzzle_scanner.dart';
+import 'scan/photo.dart';
 import 'sudoku_engine.dart';
 import 'theme_palette.dart';
 
@@ -185,7 +186,10 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
       } else {
         await _openGenerated(_difficulty);
       }
-      if (mounted) setState(() => _loaded = true);
+      if (mounted) {
+        setState(() => _loaded = true);
+        unawaited(_recoverPicker());
+      }
     } on Object {
       if (mounted) setState(() => _startupFailed = true);
     }
@@ -403,80 +407,171 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
   }
 
   Future<void> _scanPuzzle() async {
-    if (_busy) return;
-    if (kIsWeb) {
-      setState(
-        () => _message = 'Photo scanning is available in the mobile app.',
-      );
+    final choice = await _sheet<ImageSource>(
+      Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 8, 24, 12),
+            child: Text(
+              t(
+                'Fit the entire printed grid in the photo. Recognition runs on this device.',
+                '請拍入完整的印刷棋盤。辨識全程在本機完成。',
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ),
+          ListTile(
+            key: const Key('take-photo'),
+            leading: const Icon(Icons.camera_alt_outlined),
+            title: Text(t.camera),
+            onTap: () => Navigator.pop(context, ImageSource.camera),
+          ),
+          ListTile(
+            key: const Key('choose-photo'),
+            leading: const Icon(Icons.photo_library_outlined),
+            title: Text(t.gallery),
+            onTap: () => Navigator.pop(context, ImageSource.gallery),
+          ),
+          const SizedBox(height: 12),
+        ],
+      ),
+    );
+    if (choice == null || !mounted) return;
+    await _readPhoto(
+      () => _imagePicker.pickImage(source: choice, requestFullMetadata: false),
+    );
+  }
+
+  Future<void> _recoverPicker() async {
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        widget.store != null) {
       return;
     }
-    setState(() {
-      _busy = true;
-      _message = 'Opening camera…';
-    });
     try {
-      final photo = await _imagePicker.pickImage(
-        source: ImageSource.camera,
-        imageQuality: 100,
-      );
-      if (photo == null) {
-        if (mounted) setState(() => _busy = false);
-        return;
-      }
-      if (!mounted) return;
-      setState(() => _message = 'Crop the Sudoku board into the square.');
-      final cropped = await ImageCropper().cropImage(
-        sourcePath: photo.path,
-        aspectRatio: const CropAspectRatio(ratioX: 1, ratioY: 1),
-        compressFormat: ImageCompressFormat.png,
-        uiSettings: [
-          AndroidUiSettings(
-            toolbarTitle: 'Crop Sudoku board',
-            lockAspectRatio: true,
-            initAspectRatio: CropAspectRatioPreset.square,
-          ),
-          IOSUiSettings(
-            title: 'Crop Sudoku board',
-            aspectRatioLockEnabled: true,
-            resetAspectRatioEnabled: false,
-          ),
-        ],
-      );
-      if (cropped == null) {
-        if (mounted) setState(() => _busy = false);
-        return;
-      }
-      if (!mounted) return;
-      setState(() => _message = 'Reading the clues…');
-      final scannedGrid = await recognizeSudoku(cropped.path);
-      final clues = scannedGrid
-          .expand((row) => row)
-          .where((v) => v != 0)
-          .length;
-      if (clues == 0) {
-        throw const FormatException(
-          'No digits detected. Try a clearer, tightly cropped photo.',
+      final lost = await _imagePicker.retrieveLostData();
+      if (!mounted || !_canPlay || lost.isEmpty) return;
+      final files = lost.files;
+      if (files != null && files.isNotEmpty) {
+        await _readPhoto(() async => files.first);
+      } else {
+        setState(
+          () => _message = t('Please choose the photo again.', '請重新選取照片。'),
         );
       }
+    } on PlatformException {
+      // A missing picker must never block opening a saved game.
+    }
+  }
+
+  Future<void> _readPhoto(Future<XFile?> Function() pick) async {
+    if (!_canPlay) return;
+    final oldMessage = _message;
+    setState(() => _busy = true);
+    final copies = <String>[];
+    Correction? result;
+    String? failure;
+    try {
+      final photo = await pick();
+      if (photo == null) return;
+      copies.add(photo.path);
       if (!mounted) return;
-      setState(() => _busy = false);
-      final confirmedGrid = await showDialog<SudokuGrid>(
-        context: context,
-        builder: (_) => PuzzleScanReview(initialGrid: scannedGrid),
+      setState(() => _message = t('Reading printed clues…', '正在辨識題目…'));
+      var scan = await recognizeSudoku(photo);
+      if (scan == null && mounted) {
+        final cropInstead = await showDialog<bool>(
+          context: context,
+          builder: (context) => Theme(
+            data: _theme,
+            child: AlertDialog(
+              title: Text(t('Full grid not found', '未找到完整棋盤')),
+              content: Text(
+                t(
+                  'Include all four corners. Try another photo, or crop around the full grid.',
+                  '請將棋盤四角都拍入，或手動框出完整的棋盤。',
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: Text(t.cancel),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: Text(t('Crop', '手動裁切')),
+                ),
+              ],
+            ),
+          ),
+        );
+        if (cropInstead != true) return;
+      }
+      while (mounted) {
+        if (scan == null || !scan.digits.any((d) => d > 0)) {
+          final title = t('Crop to all four edges of the grid', '將裁切框對齊棋盤四邊');
+          final crop = await ImageCropper().cropImage(
+            sourcePath: photo.path,
+            maxHeight: 1600,
+            maxWidth: 1600,
+            aspectRatio: const CropAspectRatio(ratioX: 1, ratioY: 1),
+            compressFormat: ImageCompressFormat.png,
+            uiSettings: [
+              AndroidUiSettings(
+                toolbarTitle: title,
+                toolbarColor: _palette.panel,
+                toolbarWidgetColor: _palette.text,
+                lockAspectRatio: true,
+                initAspectRatio: CropAspectRatioPreset.square,
+              ),
+              IOSUiSettings(
+                title: title,
+                aspectRatioLockEnabled: true,
+                resetAspectRatioEnabled: false,
+              ),
+            ],
+          );
+          if (crop == null) return;
+          copies.add(crop.path);
+          if (!mounted) return;
+          scan = await recognizeSudoku(XFile(crop.path), cropped: true);
+        }
+        if (!mounted || scan == null) return;
+        final reading = scan;
+        result = await Navigator.of(context).push<Correction>(
+          MaterialPageRoute(
+            builder: (_) => Theme(
+              data: _theme,
+              child: PuzzleScanReview(scan: reading, labels: t),
+            ),
+          ),
+        );
+        if (result == null || result.grid != null) break;
+        scan = null; // The player requested a new crop, not a new game.
+      }
+    } on Object {
+      failure = t(
+        'Could not read the photo. Check camera access or try another image.',
+        '讀取失敗，請檢查相機權限或改用其他照片。',
       );
-      if (!mounted || confirmedGrid == null) return;
-      await _switchGame(
-        () async => _custom(confirmedGrid),
-        message: isValidGrid(confirmedGrid) ? t.blank : t.check,
-      );
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _message = error is FormatException
-            ? error.message
-            : 'Could not scan this photo. Try again with a clearer image.';
-      });
+    } finally {
+      await discardPickerCopies(copies);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _message = failure ?? oldMessage;
+        });
+      }
+    }
+    final grid = result?.grid;
+    if (!mounted || grid == null) return;
+    final scanned = _custom(grid);
+    await _switchGame(
+      () => Future.value(scanned),
+      message: isValidGrid(grid) ? t.blank : t.check,
+    );
+    if (mounted && _info?.id == scanned.info.id && result!.solve) {
+      await _solve();
     }
   }
 
@@ -1576,6 +1671,18 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                         ),
                       );
                     },
+                  ),
+                  const SizedBox(height: 16),
+                  SelectableText(
+                    t(
+                          'Offline OCR model trained on the Sudoku dataset by Baptiste Wicht and Jean Hennebert. '
+                              'Adapted cells and weights, CC BY 4.0.\n',
+                          '離線辨識模型以 Baptiste Wicht 與 Jean Hennebert 的 Sudoku 資料集訓練，'
+                              '格子特徵及模型權重為改作，CC BY 4.0。\n',
+                        ) +
+                        'https://github.com/wichtounet/sudoku_dataset\n'
+                            'https://creativecommons.org/licenses/by/4.0/',
+                    style: TextStyle(color: _palette.muted, fontSize: 12),
                   ),
                 ],
               ),

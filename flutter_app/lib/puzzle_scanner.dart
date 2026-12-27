@@ -1,154 +1,309 @@
 import 'package:flutter/material.dart';
 
+import 'scan/photo.dart';
+import 'scan/reader.dart';
 import 'sudoku_engine.dart';
-import 'scanner_ocr_stub.dart'
-    if (dart.library.io) 'scanner_ocr_mobile.dart'
-    as scanner;
+import 'ui/labels.dart';
 
-/// Reads digits from an image cropped tightly around a Sudoku board.
-///
-/// The caller lets the user square-crop the board first. The native scanner
-/// recognizes each cell separately. OCR is reviewed before use because fonts,
-/// glare, and handwritten digits can be ambiguous.
-Future<SudokuGrid> recognizeSudoku(String imagePath) =>
-    scanner.recognizeSudoku(imagePath);
+typedef Correction = ({SudokuGrid? grid, bool solve});
 
+/// Choosing a brush and tapping writes directly, including over OCR mistakes.
 class PuzzleScanReview extends StatefulWidget {
-  const PuzzleScanReview({required this.initialGrid, super.key});
+  const PuzzleScanReview({required this.scan, required this.labels, super.key});
 
-  final SudokuGrid initialGrid;
+  final ScanResult scan;
+  final Labels labels;
 
   @override
   State<PuzzleScanReview> createState() => _PuzzleScanReviewState();
 }
 
 class _PuzzleScanReviewState extends State<PuzzleScanReview> {
-  late SudokuGrid _grid;
-  int _selected = 40;
-  int _digit = 1;
+  late final _digits = List.of(widget.scan.digits);
+  late final _uncertain = Set.of(widget.scan.uncertain);
+  final _edits = <({int index, int previous, bool uncertain})>[];
+  int _brush = 1;
+  bool _showPhoto = false;
 
-  @override
-  void initState() {
-    super.initState();
-    _grid = copyGrid(widget.initialGrid);
+  void _write(int i) {
+    setState(() {
+      _edits.add((
+        index: i,
+        previous: _digits[i],
+        uncertain: _uncertain.remove(i),
+      ));
+      _digits[i] = _brush;
+    });
+  }
+
+  void _undo() {
+    final old = _edits.removeLast();
+    setState(() {
+      _digits[old.index] = old.previous;
+      if (old.uncertain) _uncertain.add(old.index);
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    return AlertDialog(
-      title: const Text('Review scanned clues'),
-      content: SizedBox(
-        width: 360,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'Check the detected digits. Select a number, then tap a cell '
-                'to correct it. Tap a filled cell to erase it.',
-              ),
-              const SizedBox(height: 16),
-              AspectRatio(
-                aspectRatio: 1,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    border: Border.all(color: colors.outline, width: 2),
-                  ),
-                  child: GridView.builder(
-                    physics: const NeverScrollableScrollPhysics(),
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 9,
+    final t = widget.labels;
+    final colors = Theme.of(context).colorScheme;
+    final bad = conflicts(_digits);
+    final any = _digits.any((n) => n != 0);
+    final check = {...bad, ..._uncertain}.length;
+    final caption = check > 0
+        ? t(
+            'Check $check marked ${check == 1 ? 'cell' : 'cells'} against the photo.',
+            '請對照原圖，檢查標記的 $check 格。',
+          )
+        : t('Compare the clues with the photo.', '請對照原圖確認所有題目數字。');
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(t('Check clues', '校正題目')),
+        actions: [
+          IconButton(
+            key: const Key('recrop'),
+            tooltip: t('Crop or rotate', '重新裁切或旋轉'),
+            onPressed: () =>
+                Navigator.pop<Correction>(context, (grid: null, solve: false)),
+            icon: const Icon(Icons.crop_rotate_rounded),
+          ),
+          IconButton(
+            tooltip: t.undo,
+            onPressed: _edits.isEmpty ? null : _undo,
+            icon: const Icon(Icons.undo_rounded),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final maxWidth = (constraints.maxHeight - 260).clamp(252.0, 540.0);
+            final size = (constraints.maxWidth - 28).clamp(0.0, maxWidth);
+            return Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: SizedBox(
+                  width: size,
+                  child: Column(
+                    children: [
+                      Text(
+                        caption,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: bad.isNotEmpty
+                              ? colors.error
+                              : colors.onSurface,
                         ),
-                    itemCount: 81,
-                    itemBuilder: (context, index) {
-                      final row = index ~/ 9;
-                      final column = index % 9;
-                      final value = _grid[row][column];
-                      return InkWell(
-                        onTap: () {
-                          setState(() {
-                            _selected = index;
-                            _grid[row][column] = value == 0 ? _digit : 0;
-                          });
-                        },
-                        child: Container(
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: _selected == index
-                                ? colors.primaryContainer
-                                : null,
-                            border: Border(
-                              right: BorderSide(
-                                color: colors.outlineVariant,
-                                width: column == 2 || column == 5 ? 1.5 : 0.5,
+                      ),
+                      const SizedBox(height: 10),
+                      AspectRatio(
+                        aspectRatio: 1,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            if (_showPhoto)
+                              Image.memory(
+                                widget.scan.preview,
+                                fit: BoxFit.fill,
                               ),
-                              bottom: BorderSide(
-                                color: colors.outlineVariant,
-                                width: row == 2 || row == 5 ? 1.5 : 0.5,
+                            if (!_showPhoto)
+                              DecoratedBox(
+                                decoration: BoxDecoration(
+                                  border: Border.all(
+                                    color: colors.onSurface,
+                                    width: 1.5,
+                                  ),
+                                ),
+                                child: GridView.builder(
+                                  padding: EdgeInsets.zero,
+                                  physics: const NeverScrollableScrollPhysics(),
+                                  gridDelegate:
+                                      const SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: 9,
+                                      ),
+                                  itemCount: 81,
+                                  itemBuilder: (context, i) =>
+                                      _cell(i, bad, colors, size / 16),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Flexible(
+                            child: TextButton.icon(
+                              key: const Key('compare-photo'),
+                              onPressed: () =>
+                                  setState(() => _showPhoto = !_showPhoto),
+                              icon: Icon(
+                                _showPhoto
+                                    ? Icons.edit_rounded
+                                    : Icons.photo_outlined,
+                              ),
+                              label: Text(
+                                _showPhoto
+                                    ? t('Edit clues', '繼續校正')
+                                    : t('View photo', '對照原圖'),
                               ),
                             ),
                           ),
-                          child: value == 0
-                              ? null
-                              : FittedBox(
-                                  child: Text(
-                                    '$value',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      color: colors.onSurface,
+                          TextButton.icon(
+                            key: const Key('brush-0'),
+                            icon: Icon(
+                              _brush == 0
+                                  ? Icons.check
+                                  : Icons.backspace_outlined,
+                            ),
+                            label: Text(t.erase),
+                            onPressed: () => setState(() {
+                              _brush = 0;
+                              _showPhoto = false;
+                            }),
+                          ),
+                        ],
+                      ),
+                      Row(
+                        children: [
+                          for (var i = 1; i <= 9; i++)
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 1.5,
+                                ),
+                                child: Material(
+                                  color: _brush == i
+                                      ? colors.primary
+                                      : colors.surfaceContainerHighest,
+                                  borderRadius: BorderRadius.circular(9),
+                                  child: InkWell(
+                                    key: Key('brush-$i'),
+                                    borderRadius: BorderRadius.circular(9),
+                                    onTap: () => setState(() {
+                                      _brush = i;
+                                      _showPhoto = false;
+                                    }),
+                                    child: SizedBox(
+                                      height: 44,
+                                      child: Center(
+                                        child: Text(
+                                          '$i',
+                                          style: TextStyle(
+                                            fontSize: 20,
+                                            fontWeight: FontWeight.bold,
+                                            color: _brush == i
+                                                ? colors.onPrimary
+                                                : colors.onSurface,
+                                          ),
+                                        ),
+                                      ),
                                     ),
                                   ),
                                 ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        t(
+                          'Choose a number or Erase, then tap a cell.',
+                          '選擇數字或清除，再點格子即可修改。',
                         ),
-                      );
-                    },
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              key: const Key('import-scan'),
+                              onPressed: !any
+                                  ? null
+                                  : () => Navigator.pop<Correction>(context, (
+                                      grid: rows(_digits),
+                                      solve: false,
+                                    )),
+                              child: Text(t('Use clues', '載入題目')),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: FilledButton.icon(
+                              key: const Key('solve-scan'),
+                              onPressed: !any || bad.isNotEmpty
+                                  ? null
+                                  : () => Navigator.pop<Correction>(context, (
+                                      grid: rows(_digits),
+                                      solve: true,
+                                    )),
+                              icon: const Icon(
+                                Icons.auto_awesome_rounded,
+                                size: 18,
+                              ),
+                              label: Text(t.solve),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
               ),
-              const SizedBox(height: 12),
-              Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 4,
-                children: [
-                  for (var number = 1; number <= 9; number++)
-                    SizedBox(
-                      width: 36,
-                      child: ChoiceChip(
-                        label: Text('$number'),
-                        selected: _digit == number,
-                        onSelected: (_) => setState(() => _digit = number),
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                      ),
-                    ),
-                ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _cell(int i, Set<int> bad, ColorScheme colors, double fontSize) {
+    final value = _digits[i];
+    final error = bad.contains(i), unsure = _uncertain.contains(i);
+    final row = i ~/ 9, col = i % 9;
+    BorderSide line(int pos) => BorderSide(
+      color: (pos + 1) % 3 == 0 ? colors.onSurface : colors.outlineVariant,
+      width: (pos + 1) % 3 == 0 ? 1.4 : .65,
+    );
+    final t = widget.labels;
+    return Semantics(
+      label: t(
+        'Row ${row + 1}, column ${col + 1}',
+        '第 ${row + 1} 行，第 ${col + 1} 列',
+      ),
+      hint: error || unsure ? t.check : null,
+      child: InkWell(
+        key: Key('review-$i'),
+        onTap: () => _write(i),
+        child: Ink(
+          decoration: BoxDecoration(
+            color: error
+                ? colors.errorContainer
+                : unsure
+                ? const Color(0xffffd78b)
+                : colors.surface,
+            border: Border(right: line(col), bottom: line(row)),
+          ),
+          child: Center(
+            child: Text(
+              value == 0 ? (unsure ? '?' : '') : '$value',
+              style: TextStyle(
+                fontSize: fontSize,
+                fontWeight: FontWeight.w700,
+                color: error
+                    ? colors.onErrorContainer
+                    : unsure
+                    ? const Color(0xff422404)
+                    : colors.onSurface,
               ),
-              TextButton(
-                onPressed: () => setState(() {
-                  _grid[_selected ~/ 9][_selected % 9] = 0;
-                }),
-                child: const Text('Erase selected cell'),
-              ),
-            ],
+            ),
           ),
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton.icon(
-          onPressed: _grid.expand((row) => row).every((value) => value == 0)
-              ? null
-              : () => Navigator.pop(context, _grid),
-          icon: const Icon(Icons.check_rounded),
-          label: const Text('Use this puzzle'),
-        ),
-      ],
     );
   }
 }
