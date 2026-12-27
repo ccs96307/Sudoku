@@ -1,0 +1,142 @@
+<!doctype html>
+<!-- Source-only: renders the Play listing graphic and the square app mark.
+     Not part of the web/ runtime. See tools/render_store.py. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Still Sudoku • Store artwork</title>
+<style>
+  * {box-sizing:border-box}
+  body {margin:0; color:#fff2d3; background:#101918}
+  main {
+    position:relative; isolation:isolate; overflow:hidden;
+    width:1024px;height:500px;
+    background:
+      radial-gradient(ellipse at 78% 53%, #385f53 0, #1c3c34 35%, transparent 62%),
+      radial-gradient(ellipse at 0 100%, #234739, transparent 57%),
+      #0d2320;
+  }
+  #rings {position:absolute; inset:0}
+  #type {position:absolute;left:123px;top:88px}
+  #crest {display:flex;align-items:center;gap:19px;height:53px}
+  #crest::after {
+    content:"";width:160px;height:1px;
+    background:linear-gradient(to right,#c4e7a298,transparent);
+  }
+  h1 {
+    margin:15px 0 0 -5px;
+    font:normal 102px/.98 "Noto Serif",Georgia,serif;letter-spacing:-6px;
+    text-shadow:0 7px 19px #04191657;
+  }
+  em {display:block;color:#c4e7a2;font-style:italic;font-weight:400}
+  #rule {
+    margin:33px 0 0 4px;
+    width:68px;height:3px;border-radius:4px;background:#c4e7a2;
+  }
+  #tile {
+    position:absolute;top:70px;left:557px;
+    padding:7px;transform:rotate(-7deg);
+    background:linear-gradient(155deg,#87ac8b,#244638 55%,#142f29);
+    border-radius:21px;
+    box-shadow:0 2px 0 1px #0f2a24, 0 6px 1px 1px #0e221f,
+      0 30px 43px -8px #061b1bcc,0 0 80px #b7eac914;
+  }
+  #board {
+    display:grid;grid-template-columns:repeat(9,1fr);gap:1px;
+    overflow:hidden;background:#486457;border-radius:15px;
+    width:346px;height:346px;
+    grid-template-rows:repeat(9,1fr)
+  }
+  #board b {
+    background:#152824;display:grid;place-items:center;
+    font:600 22px/1 "Noto Serif",Georgia,serif;
+  }
+  #board .entry {color:#82dcff}
+  #board .peer {background:#364e3e}
+  #board b:nth-child(9n+3),#board b:nth-child(9n+6) {border-right:2px solid #78917b}
+  #board b:nth-child(n+19):nth-child(-n+27),
+  #board b:nth-child(n+46):nth-child(-n+54) {border-bottom:2px solid #78917b}
+  #board .focus {
+    z-index:1;color:#162a22;background:#c4e7a2;
+    box-shadow:0 0 19px #b7f89985;
+  }
+</style>
+</head>
+<body>
+  <main>
+    <canvas id="rings" width="1024" height="500"></canvas>
+    <section id="type">
+      <div id="crest"><canvas id="logo" width="54" height="54"></canvas></div>
+      <h1><em>Still</em>Sudoku</h1>
+      <div id="rule"></div>
+    </section>
+    <div id="tile"><section id="board"></section></div>
+  </main>
+  <script src="../web/generator.js"></script>
+  <script>
+    'use strict';
+    // The same paths, proportions, and colors as the Android launcher.
+    const markPath = new Path2D('M32,9 L36.5,23.5 L50,17 L43.5,30 L58,35 L43,38.5 L50,52 L36.5,45.5 L32,60 L27.5,45.5 L14,52 L20.5,38.5 L6,35 L20.5,30 L14,17 L27.5,23.5 Z');
+    function mark(canvas, cutout) {
+      const context = canvas.getContext('2d');
+      context.scale(canvas.width / 108, canvas.height / 108);
+      context.translate(6, 3);
+      context.scale(1.5, 1.5);
+      context.fillStyle = '#c4e7a2';
+      context.fill(markPath);
+      context.fillStyle = cutout;
+      context.beginPath();
+      context.arc(32, 34, 6, 0, Math.PI * 2);
+      context.fill();
+    }
+    function appIcon(size) {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = size;
+      const context = canvas.getContext('2d', {colorSpace: 'srgb'});
+      context.fillStyle = '#101918';
+      context.fillRect(0, 0, size, size);
+      mark(canvas, '#101918');
+      return canvas.toDataURL('image/png');
+    }
+    mark(document.querySelector('#logo'), '#0e2722');
+    const sky = document.querySelector('#rings').getContext('2d');
+    for (let ring = 0; ring < 26; ring++) {
+      sky.strokeStyle = 'rgba(192,228,166,' + (.18 - .005 * ring) + ')';
+      sky.beginPath();
+      sky.ellipse(735, 251, 232 + 16 * ring, 232 + 19 * ring, .45,
+          0, Math.PI * 2);
+      sky.stroke();
+    }
+    function spark(x, y, radius) {
+      sky.fillStyle = '#d5f3b4';
+      sky.beginPath();
+      sky.moveTo(x, y - radius);
+      sky.quadraticCurveTo(x + 1, y - 1, x + radius * .67, y);
+      sky.quadraticCurveTo(x + 1, y + 1, x, y + radius);
+      sky.quadraticCurveTo(x - 1, y + 1, x - radius * .67, y);
+      sky.quadraticCurveTo(x - 1, y - 1, x, y - radius);
+      sky.fill();
+    }
+    for (const values of [[480,128,13],[500,113,5],[954,338,15],[940,353,5],
+                          [638,464,6],[82,355,4],[940,90,5]]) spark(...values);
+    const game = JSON.parse(stillPuzzle('daily:v1:2026-12-28:medium', 'medium'));
+    const grid = document.querySelector('#board');
+    const solved = game.solution.flat();
+    for (const [i, clue] of game.puzzle.flat().entries()) {
+      const cell = document.createElement('b');
+      const row = Math.floor(i / 9), col = i % 9;
+      if (row === 4 || col === 4 ||
+          (row >= 3 && row <= 5 && col >= 3 && col <= 5)) {
+        cell.classList.add('peer');
+      }
+      if (clue) cell.textContent = clue;
+      else if ([4, 8, 9].includes(solved[i])) {
+        cell.classList.add('entry');
+        cell.textContent = solved[i];
+      }
+      if (i === 40) cell.classList.add('focus');
+      grid.append(cell);
+    }
+  </script>
+</body>
+</html>

@@ -117,6 +117,18 @@ def offline_play(browser, url, args, errors):
         "data-i18n", "offlineReady"
     )
     assert practice["kind"] == "practice"
+    assert page.evaluate("""async () => {
+      const manifest = await (await fetch('./manifest.webmanifest')).json();
+      for (const asset of manifest.icons) {
+        const image = new Image();
+        image.src = asset.src;
+        await image.decode();
+        if (image.naturalWidth + 'x' + image.naturalHeight !== asset.sizes) {
+          return false;
+        }
+      }
+      return manifest.start_url === './' && manifest.scope === './';
+    }""")
     assert page.locator("#privacy").text_content() == "隱私權政策"
     policy = ctx.new_page()
     watch(policy, errors, url)
