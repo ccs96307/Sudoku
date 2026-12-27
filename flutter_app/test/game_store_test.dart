@@ -140,4 +140,39 @@ void main() {
     await db.save(record('2027-01-01'));
     expect((await db.active())!.seconds, 172);
   });
+
+  test(
+    'malformed state and reveal snapshots are rejected as format errors',
+    () {
+      final row = record('2028-02-29').toRow();
+      for (final invalid in ['[]', '{}', 'null']) {
+        expect(
+          () => GameRecord.fromRow({...row, 'payload': invalid}),
+          throwsFormatException,
+        );
+      }
+      final data = jsonDecode(row['payload'] as String) as Map<String, dynamic>;
+      data['beforeReveal'] = {'grid': []};
+      expect(
+        () => GameRecord.fromRow({...row, 'payload': jsonEncode(data)}),
+        throwsFormatException,
+      );
+      expect(
+        () => GameRecord.fromRow({...row, 'kind': 'bad'}),
+        throwsFormatException,
+      );
+    },
+  );
+
+  test(
+    'look-ahead distinguishes a full last page from an extra game',
+    () async {
+      for (var d = 1; d <= 20; d++) {
+        await db.save(record(civilDate(DateTime.utc(2028, 1, d))));
+      }
+      expect(await db.page(Shelf.recent, lookAhead: true), hasLength(20));
+      await db.save(record('2028-01-21'));
+      expect(await db.page(Shelf.recent, lookAhead: true), hasLength(21));
+    },
+  );
 }

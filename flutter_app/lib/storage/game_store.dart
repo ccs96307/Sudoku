@@ -196,7 +196,11 @@ class GameStore {
 
   static const pageSize = 20;
 
-  Future<List<GameSummary>> page(Shelf shelf, {int offset = 0}) async {
+  Future<List<GameSummary>> page(
+    Shelf shelf, {
+    int offset = 0,
+    bool lookAhead = false,
+  }) async {
     final filter = switch (shelf) {
       Shelf.recent => null,
       Shelf.unfinished => "status = 'playing'",
@@ -208,7 +212,7 @@ class GameStore {
       columns: _columns,
       where: filter,
       orderBy: 'updated DESC, id',
-      limit: pageSize,
+      limit: pageSize + (lookAhead ? 1 : 0),
       offset: offset,
     );
     return result.map(GameSummary.new).toList();

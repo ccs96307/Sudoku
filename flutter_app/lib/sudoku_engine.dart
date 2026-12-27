@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'generator/generator.dart';
@@ -102,12 +103,16 @@ SudokuGrid? solveSudoku(SudokuGrid grid, {bool randomize = false}) {
   return search() ? board : null;
 }
 
-int countSolutions(SudokuGrid grid, {int limit = 2}) {
+int countSolutions(SudokuGrid grid, {int limit = 2, Duration? budget}) {
   if (!isValidGrid(grid)) return 0;
   final board = copyGrid(grid);
   var count = 0;
+  final stopwatch = budget == null ? null : (Stopwatch()..start());
 
   void search() {
+    if (budget != null && stopwatch!.elapsed > budget) {
+      throw TimeoutException('Search budget exceeded.');
+    }
     if (count >= limit) return;
     var bestRow = -1;
     var bestColumn = -1;
@@ -147,4 +152,12 @@ GeneratedPuzzle generatePuzzleForIsolate(String difficulty) =>
 
 SudokuGrid? solveSudokuForIsolate(SudokuGrid grid) => solveSudoku(grid);
 
-int countSolutionsForIsolate(SudokuGrid grid) => countSolutions(grid);
+/// Bounds CPU time in the worker itself rather than abandoning a running
+/// isolate when an incomplete or contradictory photo is unusually expensive.
+int countSolutionsForIsolate(SudokuGrid grid) {
+  try {
+    return countSolutions(grid, budget: const Duration(seconds: 4));
+  } on TimeoutException {
+    return -1;
+  }
+}

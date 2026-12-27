@@ -103,6 +103,12 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
           (cell) => cell.value == _solution[row.key][cell.key],
         ),
       );
+  String get _entryGuide => _info?.solver == true
+      ? t.blank
+      : _rapidEntry
+      ? t('Choose a digit, then a square.', '先選數字，再點格子。')
+      : t('Select a square, then a digit.', '先點格子，再選數字。');
+
   bool get _canPlay => _loaded && !_busy && !_modal && _info != null;
 
   @override
@@ -263,7 +269,11 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
       if (levels.contains(game.info.level)) _difficulty = game.info.level;
       _message =
           message ??
-          (_isSolved ? (_usedSolve ? t.solved : t.completed) : t.saved);
+          (_isSolved
+              ? (_usedSolve ? t.solved : t.completed)
+              : game.seconds > 0 || game.hints > 0 || game.favorite
+              ? t.saved
+              : _entryGuide);
     });
   }
 
@@ -619,6 +629,8 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
       setState(() {
         _grid = GameRecord.decodeGrid(old['grid']);
         _notes = GameRecord.decodeNotes(old['notes']);
+        _pencil = old['pencil'] == true;
+        _armedDigit = null;
         if (_info!.solver) {
           _customPuzzle = true;
           _givens = blankGrid();
@@ -683,6 +695,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
     if (_givens[row][column] != 0) return;
     _remember();
     setState(() {
+      _armedDigit = null;
       _grid[row][column] = 0;
       _notes[_selected].clear();
       _message = t('Cell cleared.', '已清除這一格。');
@@ -713,7 +726,13 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
         final count = await compute(countSolutionsForIsolate, clues);
         if (!mounted) return;
         if (count != 1) {
-          setState(() => _message = count == 0 ? t.noSolution : t.multiple);
+          setState(
+            () => _message = count < 0
+                ? t('Check the clues or add more digits.', '請核對題目，或補上更多數字。')
+                : count == 0
+                ? t.noSolution
+                : t.multiple,
+          );
           return;
         }
         answer = await compute(solveSudokuForIsolate, clues);
@@ -725,6 +744,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
       }
       _beforeReveal = {
         'grid': clues,
+        'pencil': _pencil,
         'notes': [for (final n in _notes) n.toList()],
       };
       setState(() {
@@ -766,14 +786,18 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
       _selected = List.generate(81, (i) => i).firstWhere(needsHelp);
     }
     _pencil = false;
+    _armedDigit = null;
     _hintsUsed++;
     _enter(_solution[_selected ~/ 9][_selected % 9]);
     if (!_isSolved) setState(() => _message = t('Hint placed.', '已填入提示。'));
   }
 
   void _togglePencil() {
-    if (!_canPlay || _isSolved) return;
-    setState(() => _pencil = !_pencil);
+    if (!_canPlay || _isSolved || _info!.solver) return;
+    setState(() {
+      _armedDigit = null;
+      _pencil = !_pencil;
+    });
     unawaited(_save());
   }
 
@@ -873,10 +897,11 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
             onKeyEvent: _onKey,
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final usable = (constraints.maxHeight - 314).clamp(
-                  270.0,
-                  580.0,
-                );
+                final usable =
+                    (constraints.maxHeight - (_info!.solver ? 371 : 323)).clamp(
+                      270.0,
+                      580.0,
+                    );
                 final width = (constraints.maxWidth - 28).clamp(0.0, usable);
                 return Center(
                   child: SingleChildScrollView(
@@ -897,45 +922,53 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
               },
             ),
           );
-    return Theme(
-      data: _theme,
-      child: Scaffold(
-        body: SafeArea(
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: AbsorbPointer(absorbing: _busy, child: content),
-              ),
-              if (_busy)
-                Align(
-                  alignment: Alignment.topCenter,
-                  child: LinearProgressIndicator(
-                    color: palette.accent,
-                    minHeight: 2,
-                  ),
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: palette.isLight
+          ? SystemUiOverlayStyle.dark
+          : SystemUiOverlayStyle.light,
+      child: Theme(
+        data: _theme,
+        child: Scaffold(
+          body: SafeArea(
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: AbsorbPointer(absorbing: _busy, child: content),
                 ),
-              if (_saveFailed)
-                Align(
-                  alignment: Alignment.bottomCenter,
-                  child: Material(
-                    color: palette.errorBackground,
-                    child: SafeArea(
-                      top: false,
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              t.saveError,
-                              style: TextStyle(color: palette.error),
+                if (_busy)
+                  Align(
+                    alignment: Alignment.topCenter,
+                    child: LinearProgressIndicator(
+                      color: palette.accent,
+                      minHeight: 2,
+                    ),
+                  ),
+                if (_saveFailed)
+                  Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Material(
+                      color: palette.errorBackground,
+                      child: SafeArea(
+                        top: false,
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                t.saveError,
+                                style: TextStyle(color: palette.error),
+                              ),
                             ),
-                          ),
-                          TextButton(onPressed: _save, child: Text(t.tryAgain)),
-                        ],
+                            TextButton(
+                              onPressed: _save,
+                              child: Text(t.tryAgain),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -1071,7 +1104,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
   );
 
   Widget _gamePanel({bool compact = false}) {
-    final date = _info!.day;
+    final date = _info!.kind == GameKind.daily ? _info!.day : null;
     final name = _info!.solver ? t.kind(_info!.kind) : t.level(_difficulty);
     return Column(
       children: [
@@ -1118,16 +1151,17 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
         const SizedBox(height: 5),
         Row(
           children: [
-            Expanded(
-              child: _actionButton(
-                Icons.edit_note_rounded,
-                t.notes,
-                _togglePencil,
-                active: _pencil,
-                enabled: !_isSolved,
-                compact: true,
+            if (!_info!.solver)
+              Expanded(
+                child: _actionButton(
+                  Icons.edit_note_rounded,
+                  t.notes,
+                  _togglePencil,
+                  active: _pencil,
+                  enabled: !_isSolved,
+                  compact: true,
+                ),
               ),
-            ),
             if (!_info!.solver)
               Expanded(
                 child: _actionButton(
@@ -1216,10 +1250,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
         AnimatedSwitcher(
           duration: const Duration(milliseconds: 180),
           child: Text(
-            _message ??
-                (_info!.solver
-                    ? t.blank
-                    : t('Choose a digit, then a square.', '先選數字，再點格子。')),
+            _message ?? _entryGuide,
             key: ValueKey(_message),
             textAlign: TextAlign.center,
             style: TextStyle(
@@ -1273,97 +1304,119 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                   : value != 0 && value != _solution[row][col];
               final thickRight = col == 2 || col == 5;
               final thickBottom = row == 2 || row == 5;
-              return GestureDetector(
-                key: ValueKey('cell-$index'),
-                onTap: () {
-                  setState(() => _selected = index);
-                  if (_rapidEntry && _armedDigit != null) _enter(_armedDigit!);
-                  _focusNode.requestFocus();
-                },
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 150),
-                  curve: Curves.easeOut,
-                  decoration: BoxDecoration(
-                    color: selected
-                        ? _palette.accent
-                        : conflict
-                        ? _palette.errorBackground
-                        : same
-                        ? _palette.same
-                        : related
-                        ? _palette.related
-                        : _palette.panel,
-                    border: Border(
-                      left: BorderSide(
-                        color: selected ? Colors.white : _palette.line,
-                        width: selected
-                            ? 3
-                            : col % 3 == 0
-                            ? 1.4
-                            : .45,
+              return Semantics(
+                label: t(
+                  'Row ${row + 1}, column ${col + 1}',
+                  '第 ${row + 1} 行，第 ${col + 1} 列',
+                ),
+                selected: selected,
+                button: true,
+                hint: conflict ? t.check : null,
+                child: GestureDetector(
+                  key: ValueKey('cell-$index'),
+                  onTap: () {
+                    setState(() => _selected = index);
+                    if (_rapidEntry && _armedDigit != null) {
+                      _enter(_armedDigit!);
+                    }
+                    _focusNode.requestFocus();
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 150),
+                    curve: Curves.easeOut,
+                    decoration: BoxDecoration(
+                      color: conflict
+                          ? _palette.errorBackground
+                          : selected
+                          ? _palette.accent
+                          : same
+                          ? _palette.same
+                          : related
+                          ? _palette.related
+                          : _palette.panel,
+                      border: Border(
+                        left: BorderSide(
+                          color: selected
+                              ? (conflict ? _palette.error : _palette.accentInk)
+                              : _palette.line,
+                          width: selected
+                              ? 3
+                              : col % 3 == 0
+                              ? 1.4
+                              : .45,
+                        ),
+                        top: BorderSide(
+                          color: selected
+                              ? (conflict ? _palette.error : _palette.accentInk)
+                              : _palette.line,
+                          width: selected
+                              ? 3
+                              : row % 3 == 0
+                              ? 1.4
+                              : .45,
+                        ),
+                        right: BorderSide(
+                          color: selected
+                              ? (conflict ? _palette.error : _palette.accentInk)
+                              : _palette.line,
+                          width: selected
+                              ? 3
+                              : thickRight
+                              ? 1.5
+                              : .45,
+                        ),
+                        bottom: BorderSide(
+                          color: selected
+                              ? (conflict ? _palette.error : _palette.accentInk)
+                              : _palette.line,
+                          width: selected
+                              ? 3
+                              : thickBottom
+                              ? 1.5
+                              : .45,
+                        ),
                       ),
-                      top: BorderSide(
-                        color: selected ? Colors.white : _palette.line,
-                        width: selected
-                            ? 3
-                            : row % 3 == 0
-                            ? 1.4
-                            : .45,
-                      ),
-                      right: BorderSide(
-                        color: selected ? Colors.white : _palette.line,
-                        width: selected
-                            ? 3
-                            : thickRight
-                            ? 1.5
-                            : .45,
-                      ),
-                      bottom: BorderSide(
-                        color: selected ? Colors.white : _palette.line,
-                        width: selected
-                            ? 3
-                            : thickBottom
-                            ? 1.5
-                            : .45,
-                      ),
-                    ),
-                    boxShadow: selected
-                        ? [
-                            BoxShadow(
-                              color: _palette.accent.withValues(alpha: .75),
-                              blurRadius: 13,
-                              spreadRadius: 1,
-                            ),
-                          ]
-                        : null,
-                  ),
-                  child: Center(
-                    child: value != 0
-                        ? AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 180),
-                            transitionBuilder: (child, animation) =>
-                                ScaleTransition(scale: animation, child: child),
-                            child: Text(
-                              '$value',
-                              key: ValueKey('$index-$value'),
-                              style: TextStyle(
-                                color: selected
-                                    ? _palette.accentInk
-                                    : conflict
-                                    ? _palette.error
-                                    : _customPuzzle || _givens[row][col] != 0
-                                    ? _palette.given
-                                    : _palette.entry,
-                                fontFamily: 'serif',
-                                fontSize: 22,
-                                height: 1,
-                                fontWeight: _givens[row][col] != 0
-                                    ? FontWeight.w800
-                                    : FontWeight.w600,
+                      boxShadow: selected
+                          ? [
+                              BoxShadow(
+                                color: _palette.accent.withValues(alpha: .75),
+                                blurRadius: 13,
+                                spreadRadius: 1,
                               ),
-                            ),
-                          )
-                        : _noteView(index),
+                            ]
+                          : null,
+                    ),
+                    child: Center(
+                      child: value != 0
+                          ? AnimatedSwitcher(
+                              duration: const Duration(milliseconds: 180),
+                              transitionBuilder: (child, animation) =>
+                                  ScaleTransition(
+                                    scale: animation,
+                                    child: child,
+                                  ),
+                              child: Text(
+                                '$value',
+                                key: ValueKey('$index-$value'),
+                                style: TextStyle(
+                                  color: conflict
+                                      ? _palette.error
+                                      : selected
+                                      ? _palette.accentInk
+                                      : _customPuzzle || _givens[row][col] != 0
+                                      ? _palette.given
+                                      : _palette.entry,
+                                  fontFamily: 'serif',
+                                  fontSize: 22,
+                                  height: 1,
+                                  fontWeight: _givens[row][col] != 0
+                                      ? FontWeight.w800
+                                      : FontWeight.w600,
+                                ),
+                              ),
+                            )
+                          : _noteView(index),
+                    ),
                   ),
                 ),
               );
@@ -1385,7 +1438,14 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
               Center(
                 child: Text(
                   _notes[index].contains(digit) ? '$digit' : '',
-                  style: TextStyle(color: _palette.entry, fontSize: 8),
+                  style: TextStyle(
+                    color: index == _selected
+                        ? _palette.accentInk
+                        : _palette.entry,
+                    fontSize: 9,
+                    height: 1,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
           ],
@@ -1400,6 +1460,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
             child: InkWell(
               key: ValueKey('digit-$digit'),
               onTap: () {
+                if (_isSolved || !_canPlay) return;
                 if (_rapidEntry) {
                   setState(
                     () => _armedDigit = _armedDigit == digit ? null : digit,
@@ -1452,6 +1513,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
   }) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 2),
     child: OutlinedButton(
+      key: ValueKey(icon),
       onPressed: enabled ? action : null,
       style: OutlinedButton.styleFrom(
         foregroundColor: active ? _palette.accent : _palette.text,
@@ -1511,6 +1573,11 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
   Future<void> _showSettings() async {
     if (!_canPlay) return;
     _modal = true;
+    await _save();
+    if (!mounted || _saveFailed) {
+      _modal = false;
+      return;
+    }
     final originalZh = _zh;
     final original = _palette;
     final originalRapid = _rapidEntry;
@@ -1536,6 +1603,7 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
                       style: TextStyle(color: _palette.text),
                     ),
                     trailing: TextButton(
+                      key: const Key('language'),
                       onPressed: () {
                         setState(() => _zh = !_zh);
                         refresh(() {});
@@ -1703,6 +1771,11 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
               child: Text(t.cancel, style: TextStyle(color: _palette.accent)),
             ),
             FilledButton(
+              key: const Key('keep-settings'),
+              style: FilledButton.styleFrom(
+                backgroundColor: _palette.accent,
+                foregroundColor: _palette.accentInk,
+              ),
               onPressed: () => Navigator.pop(dialogContext, true),
               child: Text(t('Keep changes', '確認')),
             ),

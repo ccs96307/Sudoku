@@ -24,7 +24,7 @@ class _LibrarySheetState extends State<LibrarySheet> {
   @override
   void initState() {
     super.initState();
-    result = widget.store.page(shelf);
+    result = widget.store.page(shelf, lookAhead: true);
   }
 
   @override
@@ -38,7 +38,7 @@ class _LibrarySheetState extends State<LibrarySheet> {
     setState(() {
       shelf = next;
       offset = start;
-      result = widget.store.page(shelf, offset: offset);
+      result = widget.store.page(shelf, offset: offset, lookAhead: true);
     });
   }
 
@@ -71,6 +71,7 @@ class _LibrarySheetState extends State<LibrarySheet> {
             children: [
               for (final key in Shelf.values)
                 ChoiceChip(
+                  key: ValueKey('shelf-${key.name}'),
                   label: Text(t.shelf(key)),
                   selected: shelf == key,
                   showCheckmark: false,
@@ -90,6 +91,7 @@ class _LibrarySheetState extends State<LibrarySheet> {
                   return const Center(child: CircularProgressIndicator());
                 }
                 final items = snapshot.data!;
+                final hasNext = items.length > GameStore.pageSize;
                 return Column(
                   children: [
                     Expanded(
@@ -99,7 +101,9 @@ class _LibrarySheetState extends State<LibrarySheet> {
                             )
                           : ListView.separated(
                               controller: scroll,
-                              itemCount: items.length,
+                              itemCount: hasNext
+                                  ? GameStore.pageSize
+                                  : items.length,
                               separatorBuilder: (_, _) =>
                                   const Divider(height: 1),
                               itemBuilder: (context, i) {
@@ -116,6 +120,7 @@ class _LibrarySheetState extends State<LibrarySheet> {
                                     ? ''
                                     : ' · ${t.level(game.level)}';
                                 return ListTile(
+                                  key: ValueKey(game.id),
                                   contentPadding: const EdgeInsets.symmetric(
                                     horizontal: 4,
                                   ),
@@ -144,7 +149,7 @@ class _LibrarySheetState extends State<LibrarySheet> {
                               },
                             ),
                     ),
-                    if (offset > 0 || items.length == GameStore.pageSize)
+                    if (offset > 0 || hasNext)
                       Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
@@ -159,7 +164,7 @@ class _LibrarySheetState extends State<LibrarySheet> {
                           Text('${offset ~/ GameStore.pageSize + 1}'),
                           IconButton(
                             tooltip: t('Next page', '下一頁'),
-                            onPressed: items.length == GameStore.pageSize
+                            onPressed: hasNext
                                 ? () =>
                                       _load(shelf, offset + GameStore.pageSize)
                                 : null,

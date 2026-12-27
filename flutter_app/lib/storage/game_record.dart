@@ -133,6 +133,16 @@ class GameRecord {
   };
 
   factory GameRecord.fromRow(Map<String, Object?> row) {
+    try {
+      return GameRecord._decode(row);
+    } on TypeError {
+      throw const FormatException('Wrong type in game data.');
+    } on ArgumentError {
+      throw const FormatException('Unknown game kind.');
+    }
+  }
+
+  factory GameRecord._decode(Map<String, Object?> row) {
     final data = jsonDecode(row['payload'] as String) as Map<String, dynamic>;
     final info = GameInfo(
       id: row['id'] as String,
@@ -166,6 +176,12 @@ class GameRecord {
   void _validate() {
     if (info.kind == GameKind.daily && !validDate(info.day ?? '')) {
       throw const FormatException('Invalid daily date.');
+    }
+    if (beforeReveal != null) {
+      decodeGrid(beforeReveal!['grid']);
+    }
+    if (!info.solver && !levels.contains(info.level)) {
+      throw const FormatException('Unknown difficulty.');
     }
     if (draft) {
       if (!info.solver ||
