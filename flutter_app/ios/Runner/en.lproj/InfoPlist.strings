@@ -1,0 +1,2 @@
+"NSCameraUsageDescription" = "Photograph a Sudoku puzzle to fill the editable solver. Recognition runs on this device.";
+"NSPhotoLibraryUsageDescription" = "Choose a Sudoku image to fill the editable solver. Recognition runs on this device.";
