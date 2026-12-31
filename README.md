@@ -1,6 +1,6 @@
 # Still Sudoku
 
-離線數獨，支援 **Android** 與 **Web / PWA**，介面可切換繁體中文及 English。每日挑戰、自由練習、解題器各有自己的頁面。**不用登入，沒有排行、廣告、雲端同步或後端。**
+離線數獨，支援 **iOS（TestFlight 內部測試）**、**Android** 與 **Web / PWA**，介面可切換繁體中文及 English。每日挑戰、自由練習、解題器各有自己的頁面。**不用登入，沒有排行、廣告、雲端同步或後端。**
 
 ## 從照片解題
 
@@ -17,9 +17,13 @@
 - **自由練習**：依難度不限次數產生新題。題目以求解技巧分級，不以空格數決定。
 - **我的題目**：從最近、進行中、已完成及收藏繼續。自動記錄時間、筆記、提示與進度。看過解答的盤不冒充自行完成。
 - **操作**：快速填數預設先選數字再點格；關閉後先點格再按數字。照片校正可直接點格修正。設定有 20 種配色可即時預覽；取消還原、確認保存。
-- **資料在當前裝置內**：Android 用 SQLite；網站用 IndexedDB。相同日期、難度和生成版本會有相同的盤，但進度不跨裝置。解除安裝、清除 App / 網站資料，或瀏覽器回收空間，都可能使紀錄消失。
+- **資料在當前裝置內**：Android 與 iOS 使用 SQLite；網站用 IndexedDB。相同日期、難度和生成版本會有相同的盤，但進度不跨裝置。解除安裝、清除 App / 網站資料，或瀏覽器回收空間，都可能使紀錄消失。
 
 ## 使用
+
+### iPhone / iPad
+
+先安裝 [Apple TestFlight](https://apps.apple.com/app/testflight/id899247664)，在裝置上開啟受邀信箱中的 Still Sudoku 邀請，選 **View in TestFlight → 接受 → 安裝**。這是受邀內部測試，不是公開商店版本。更新請直接在 TestFlight 按「更新」，不要先刪除 App。詳見 [iOS 測試與發行流程](docs/IOS.md)。
 
 ### Android
 
@@ -49,7 +53,7 @@ uv run --no-project python -m http.server 8000 --bind 127.0.0.1 --directory web
 
 ### English quick start
 
-Open **Solver → Scan photo → Take a photo / Choose a photo**. Printed digits fill the editable board in place. Compare with **View photo**, select any cell to replace or erase a clue, then choose **Solve**. **Undo** restores your corrections. Daily puzzles, practice, history and favorites work without an account. Android is offline from first launch; for the website, wait for **READY OFFLINE** before disconnecting. Saves are local to one installation or browser origin.
+Open **Solver → Scan photo → Take a photo / Choose a photo**. Printed digits fill the editable board in place. Compare with **View photo**, select any cell to replace or erase a clue, then choose **Solve**. **Undo** restores your corrections. Daily puzzles, practice, history and favorites work without an account. For the internal iOS beta, open your invitation on your iPhone or iPad and install with [TestFlight](https://testflight.apple.com/). The game runs offline on Android and iOS; for the website, wait for **READY OFFLINE** before disconnecting. Saves are local to one installation or browser origin.
 
 ## 交接與驗收
 

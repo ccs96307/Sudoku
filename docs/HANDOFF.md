@@ -1,5 +1,7 @@
 # Still Sudoku · 封存及交接
 
+> 本文記錄 Android 與 Web 的原始封存；iOS 簽署、TestFlight 和模擬器測試見 [iOS 交接](IOS.md)。
+
 **發行識別**：1.0.0（Android versionCode 2），package `io.github.ccs96307.stillsudoku`，每日協定 `v1`，SQLite / IndexedDB schema 1。Android APK 和 AAB 由 `d559b971a04fbf0543dd1c3215a3e77795f962ac` 的乾淨 `flutter_app/` 封存建置；後續該目錄只更新了說明文件與防止測試用 SQLite 混入 Release 的 Gradle 排除規則，沒有更動遊戲程式或資產。靜態網站直接取自同一交付版的 `web/`，不需雲端金鑰。
 
 ## 先做這三件事
