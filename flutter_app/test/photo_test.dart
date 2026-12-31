@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:still_sudoku/generator/generator.dart' show dailyPuzzle;
 import 'package:still_sudoku/puzzle_scanner.dart';
 import 'package:still_sudoku/storage/game_record.dart';
 import 'package:still_sudoku/storage/game_store.dart';
@@ -19,7 +20,23 @@ import 'package:still_sudoku/scan/photo.dart';
 import 'package:still_sudoku/scan/reader.dart';
 import 'package:still_sudoku/ui/labels.dart';
 
+import '../integration_test/printed_grid.dart';
+
 void main() {
+  testWidgets(
+    'bundled model reads the 29 printed clues and leaves blanks empty',
+    (tester) async {
+      final game = dailyPuzzle('2026-12-28', 'hard');
+      final scan = await tester.runAsync(
+        () => recognizeSudoku(printedGrid(game.puzzle)),
+      );
+      expect(scan, isNotNull);
+      expect(scan!.digits, game.puzzle.expand((row) => row).toList());
+      expect(scan.digits.where((digit) => digit > 0), hasLength(29));
+      expect(scan.uncertain, isEmpty);
+    },
+  );
+
   test('blank, unreadable images and a collapsed outline are rejected', () {
     final photo = Luma(
       140,

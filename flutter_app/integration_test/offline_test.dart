@@ -1,13 +1,33 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:still_sudoku/puzzle_scanner.dart';
+import 'package:still_sudoku/scan/photo.dart';
 import 'package:still_sudoku/storage/game_record.dart';
 import 'package:still_sudoku/storage/game_store.dart';
 import 'package:still_sudoku/sudoku_app.dart';
 import 'package:still_sudoku/sudoku_engine.dart';
+
+import 'printed_grid.dart';
+
+/// Replace only the system photo picker. Decode, OCR, UI and storage are real.
+class _PrintedPuzzle extends Fake implements PuzzleScanner {
+  _PrintedPuzzle(this.grid);
+  final SudokuGrid grid;
+
+  @override
+  Future<PhotoCapture?> pick(ImageSource source) async {
+    final bytes = printedGrid(grid);
+    final scan = await recognizeSudoku(bytes);
+    if (scan == null) throw StateError('Printed grid was not recognized');
+    return (bytes: bytes, scan: scan);
+  }
+}
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -18,6 +38,8 @@ void main() {
     // This process never opens or deletes the user's production database.
     final path =
         '${await getDatabasesPath()}/acceptance-${DateTime.now().microsecondsSinceEpoch}.db';
+    final example = dailyPuzzle('2026-12-28', 'hard');
+    final scanner = _PrintedPuzzle(example.puzzle);
     var store = await GameStore.open(path: path);
     var now = DateTime(2028, 2, 29, 23, 59, 59);
     await store.putSetting(
@@ -49,7 +71,7 @@ void main() {
     Future<void> launch() async {
       await tester.pumpWidget(
         MaterialApp(
-          home: SudokuHome(now: () => now, store: store),
+          home: SudokuHome(now: () => now, store: store, scanner: scanner),
         ),
       );
       await pump(580);
@@ -164,7 +186,55 @@ void main() {
     await tap(const Key('choose-expert'));
     expect((await current()).info.level, 'expert');
     expect(await store.page(Shelf.favorites), hasLength(2));
+
+    // Scan, correct one clue and prove the answer isn't shown until Solve.
+    await tap(const Key('mode-manual'));
+    await tap(const Key('scan'));
+    await tap(const Key('choose-photo'));
+    final deadline = DateTime.now().add(const Duration(seconds: 35));
+    while (find.byKey(const Key('compare-photo')).evaluate().isEmpty &&
+        DateTime.now().isBefore(deadline)) {
+      await tester.pump(const Duration(milliseconds: 150));
+    }
+    expect(find.byKey(const Key('compare-photo')), findsOneWidget);
+    final scanned = await current();
+    expect(scanned.info.kind, GameKind.scan);
+    expect(scanned.draft, isTrue);
+    expect(scanned.grid, example.puzzle);
+    expect(scanned.solution, blankGrid());
+    await tap(const Key('cell-1'));
+    await tap(const Key('digit-6'));
+    expect((await current()).grid[0][1], 6);
+    await tap(const Key('solve'));
+    expect((await current()).draft, isTrue);
+    await tap(const Key('cell-1'));
+    await tap(const Key('digit-4'));
+    await reopen();
+    expect(find.byKey(const Key('compare-photo')), findsNothing);
+    expect((await current()).grid, example.puzzle);
+    await tap(const Key('solve'));
+    expect((await current()).grid, example.solution);
+    expect((await current()).status, GameStatus.revealed);
+    await reopen();
+    await tap(const ValueKey(Icons.undo_rounded));
+    expect((await current()).draft, isTrue);
+    expect((await current()).grid, example.puzzle);
     await tester.pumpWidget(const SizedBox.shrink());
     await pump();
+  });
+
+  testWidgets('remove only the private photo copy', (tester) async {
+    if (!Platform.isAndroid && !Platform.isIOS) return;
+    final scratch = await Directory.systemTemp.createTemp('still-scan-test-');
+    final keep = File('${scratch.path}/keep');
+    final copy = File('${scratch.path}/photo.png');
+    addTearDown(() async {
+      if (await scratch.exists()) await scratch.delete(recursive: true);
+    });
+    await keep.writeAsString('unrelated');
+    await copy.writeAsBytes([0, 1, 2]);
+    await discardPickerCopies([copy.path, copy.path]);
+    expect(await copy.exists(), isFalse);
+    expect(await keep.readAsString(), 'unrelated');
   });
 }
