@@ -1,0 +1,82 @@
+# Manual builds only. No push, PR or scheduled triggers.
+workflows:
+  ios-testflight:
+    name: Still Sudoku - TestFlight Internal
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    integrations:
+      app_store_connect: future-studio-asc
+    environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: io.github.ccs96307.stillsudoku
+      flutter: 3.38.5
+      xcode: "26.3"
+      cocoapods: default
+    scripts:
+      - name: Check the release branch and the offline app
+        script: |
+          set -eu
+          test "$CM_BRANCH" = "main"
+          test -z "${CM_PULL_REQUEST_NUMBER:-}"
+          cd "$CM_BUILD_DIR/flutter_app"
+          flutter pub get --enforce-lockfile
+          flutter analyze --no-pub
+          flutter test --no-pub --reporter expanded
+      - name: Sign only for internal TestFlight distribution
+        script: |
+          set -eu
+          cd "$CM_BUILD_DIR/flutter_app"
+          xcode-project use-profiles --custom-export-options='{"testFlightInternalTestingOnly":true}'
+          test "$(plutil -extract testFlightInternalTestingOnly raw "$HOME/export_options.plist")" = true
+      - name: Build and check the signed IPA
+        script: |
+          set -eu
+          cd "$CM_BUILD_DIR/flutter_app"
+          flutter build ipa --release \
+            --build-number="$PROJECT_BUILD_NUMBER" \
+            --export-options-plist="$HOME/export_options.plist"
+          set -- build/ios/ipa/*.ipa
+          test "$#" = 1 && test -s "$1"
+          python3 ../tools/check_ios.py --build "$PROJECT_BUILD_NUMBER" "$1"
+          dir=$(mktemp -d)
+          ditto -x -k "$1" "$dir"
+          codesign --verify --deep --strict "$dir"/Payload/*.app
+    artifacts:
+      - flutter_app/build/ios/ipa/*.ipa
+      - flutter_app/build/ios/archive/*.xcarchive/dSYMs/*.dSYM
+      - flutter_app/ios/Podfile.lock
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        # Upload to Connect, but never start external beta or store review.
+        # The owner assigns this build to the internal group in TestFlight.
+        submit_to_testflight: false
+        submit_to_app_store: false
+
+  ios-simulator:
+    name: Still Sudoku - iOS offline integration test
+    instance_type: mac_mini_m2
+    max_build_duration: 20
+    environment:
+      flutter: 3.38.5
+      xcode: "26.3"
+      cocoapods: default
+    scripts:
+      - name: Exercise the real SQLite store on an iPhone simulator
+        script: |
+          set -eu
+          cd "$CM_BUILD_DIR/flutter_app"
+          flutter pub get --enforce-lockfile
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime, group in sorted(devices.items(), reverse=True)
+              if "iOS-26" in runtime for d in group if d["name"] == "iPhone 17"))
+          ')
+          xcrun simctl bootstatus "$device" -b
+          flutter test --no-pub --reporter expanded -d "$device" integration_test/offline_test.dart
+    artifacts:
+      - flutter_app/ios/Podfile.lock
+      - /tmp/xcodebuild_logs/*.log
