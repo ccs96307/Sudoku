@@ -25,10 +25,11 @@ typedef _Request = ({
   int height,
 });
 
-/// Never delete anything outside Android's private cache (in particular the
-/// original gallery file). Android can evict these files at any time.
+/// The native pickers and cropper stage images in Android's private cache
+/// or iOS's temporary directory. Resolve aliases before checking the boundary:
+/// never delete an original from a gallery or a file provider.
 Future<void> discardPickerCopies(Iterable<String> paths) async {
-  if (!Platform.isAndroid) return;
+  if (!Platform.isAndroid && !Platform.isIOS) return;
   for (final path in paths) {
     try {
       final cache = await Directory.systemTemp.resolveSymbolicLinks();
@@ -37,7 +38,8 @@ Future<void> discardPickerCopies(Iterable<String> paths) async {
       final file = File(local);
       await file.delete();
       final parent = file.parent;
-      if (parent.parent.path == cache &&
+      if (Platform.isAndroid &&
+          parent.parent.path == cache &&
           parent.path.split('/').last.length == 36) {
         // Non-recursive; leave other pending imports alone.
         await parent.delete();

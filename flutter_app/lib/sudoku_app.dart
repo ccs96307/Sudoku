@@ -569,11 +569,29 @@ class _SudokuHomeState extends State<SudokuHome> with WidgetsBindingObserver {
         return;
       }
       capture = (bytes: photo.bytes, scan: scan);
-    } on Object {
-      failure = t(
-        'Could not read the photo. Check camera access or try another image.',
-        '讀取失敗，請檢查相機權限或改用其他照片。',
-      );
+    } on Object catch (error) {
+      failure = switch (error) {
+        PlatformException(code: 'camera_access_denied') => t(
+          'Allow Camera in Settings or choose a photo.',
+          '請在設定中允許相機，或從相簿選圖。',
+        ),
+        PlatformException(code: 'camera_access_restricted') => t(
+          'Camera restricted. Choose a photo.',
+          '相機受限制，請從相簿選圖。',
+        ),
+        PlatformException(code: 'photo_access_denied') => t(
+          'Allow Photos in Settings or take a photo.',
+          '請在設定中允許照片存取，或直接拍照。',
+        ),
+        PlatformException(code: 'photo_access_restricted') => t(
+          'Photos restricted. Try the camera.',
+          '相簿受限制，請改用相機。',
+        ),
+        _ => t(
+          'Could not read the photo. Check camera access or try another image.',
+          '讀取失敗，請檢查相機權限或改用其他照片。',
+        ),
+      };
     } finally {
       if (mounted) {
         setState(() {

@@ -18,22 +18,22 @@ Future<void> showPrivacyDialog(
         const SizedBox(height: 12),
         Text(
           t(
-            'The Android app works offline. It does not collect, send or share your data. There are no accounts, ads, analytics or cloud sync.',
-            'Android 版全程離線，不收集、傳送或分享你的資料。沒有帳號、廣告、使用分析或雲端同步。',
+            'Still Sudoku works offline. The app does not collect or share your data. There are no accounts, ads, analytics or in-app cloud sync.',
+            'Still Sudoku 可離線使用，不收集或分享你的資料。沒有帳號、廣告、使用分析或 App 內雲端同步。',
           ),
         ),
         const SizedBox(height: 12),
         Text(
           t(
-            'The app keeps puzzles, digits, notes, time, favorites, history and settings in private storage on this device. Clear app storage or uninstall to delete them. They cannot be restored from a server.',
-            '題目、數字、筆記、時間、收藏、紀錄和設定只存在這台裝置的 App 私有空間。清除 App 資料或解除安裝即可刪除，無法從伺服器復原。',
+            'The app keeps puzzles, digits, notes, time, favorites, history and settings in private storage on this device. Delete the app and its data to erase the local copy. Device backups are managed separately by your operating system.',
+            '題目、數字、筆記、時間、收藏、紀錄和設定存在裝置的 App 私有空間。刪除 App 與資料即可清除本機副本，裝置備份則由作業系統另行管理。',
           ),
         ),
         const SizedBox(height: 12),
         Text(
           t(
-            'Scanning reads only the picture you take or choose. Recognition runs locally. Recognized digits and review marks are saved automatically, never the image. The photo is available to compare until you solve or switch puzzles. We try to remove temporary copies after use; clearing the app cache removes leftovers. The system camera and photo provider manage their own copies separately.',
-            '拍照辨識只讀取你拍攝或選擇的圖片，並在本機運算。辨識的數字與待核對標記會自動存檔，圖片不存入題庫。原圖可在解題或換題前對照。用後會嘗試清除暫存副本，殘留檔案可清除 App 快取移除。系統相機與相簿另行管理自己的副本。',
+            'Scanning reads only the picture you take or choose. Recognition runs locally. Recognized digits and review marks are saved automatically, never the image. The photo is available to compare until you solve or switch puzzles. We try to remove temporary copies after use. The system camera and photo provider manage their own copies separately.',
+            '拍照辨識只讀取你拍攝或選擇的圖片，並在本機運算。辨識的數字與待核對標記會自動存檔，圖片不存入題庫。原圖可在解題或換題前對照。用後會嘗試清除暫存副本。系統相機與相簿另行管理自己的副本。',
           ),
         ),
         const SizedBox(height: 12),

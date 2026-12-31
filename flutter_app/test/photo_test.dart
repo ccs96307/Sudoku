@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:still_sudoku/puzzle_scanner.dart';
@@ -48,6 +49,35 @@ void main() {
     final reading = readBoard(image, corners, model);
     expect(reading.digits, everyElement(0));
     expect(reading.board.width, boardSize);
+  });
+
+  testWidgets('denied camera keeps draft and allows retry from Photos', (
+    tester,
+  ) async {
+    final store = _Store();
+    final draft = store.current.info.id;
+    final scanner = _Scanner()..denyCamera = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SudokuHome(store: store, scanner: scanner),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> tap(String key) async {
+      await tester.tap(find.byKey(Key(key)));
+      await tester.pumpAndSettle();
+    }
+
+    await tap('scan');
+    await tap('take-photo');
+    expect(find.textContaining('請在設定中允許相機'), findsOneWidget);
+    expect(store.current.info.id, draft);
+    await tap('scan');
+    await tap('choose-photo');
+    expect(store.current.info.kind, GameKind.scan);
+    expect(store.current.draft, isTrue);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
   });
 
   for (final source in ImageSource.values) {
@@ -156,10 +186,14 @@ class _Scanner extends Fake implements PuzzleScanner {
   ImageSource? source;
   bool cropped = false;
   bool cancel = false;
+  bool denyCamera = false;
 
   @override
   Future<PhotoCapture?> pick(ImageSource choice) async {
     source = choice;
+    if (denyCamera && choice == ImageSource.camera) {
+      throw PlatformException(code: 'camera_access_denied');
+    }
     if (cancel) return null;
     final clues = List.filled(81, 0)
       ..[0] = 5

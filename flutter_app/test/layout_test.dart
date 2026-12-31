@@ -101,85 +101,95 @@ void main() {
     const Size(360, 640),
     const Size(390, 844),
     const Size(800, 1280),
+    const Size(393, 852),
+    const Size(820, 1180),
   ]) {
+    final ios = size.width == 393 || size.width == 820;
     for (final zh in [true, false]) {
-      testWidgets('board and controls are visible: $size / zh=$zh', (
-        tester,
-      ) async {
-        tester.view
-          ..devicePixelRatio = 1
-          ..physicalSize = size
-          ..padding = FakeViewPadding(top: 24, bottom: 48);
-        addTearDown(tester.view.reset);
-        final db = _ScreenStore(zh: zh);
-        await tester.pumpWidget(
-          MaterialApp(
-            home: SudokuHome(store: db, now: () => DateTime(2028, 12, 31)),
-          ),
-        );
-        await tester.pumpAndSettle();
-        Finder key(String name) => find.byKey(Key(name));
-        void visible(String name) {
-          expect(key(name), findsOneWidget);
-          final rect = tester.getRect(key(name));
-          expect(rect.top, greaterThanOrEqualTo(24), reason: name);
-          expect(
-            rect.bottom,
-            lessThanOrEqualTo(size.height - 48),
-            reason: name,
+      testWidgets(
+        'board and controls are visible: $size / zh=$zh',
+        (tester) async {
+          final top = ios ? 59.0 : 24.0;
+          final bottom = ios ? 34.0 : 48.0;
+          tester.view
+            ..devicePixelRatio = 1
+            ..physicalSize = size
+            ..padding = FakeViewPadding(top: top, bottom: bottom)
+            ..viewPadding = FakeViewPadding(top: top, bottom: bottom);
+          addTearDown(tester.view.reset);
+          final db = _ScreenStore(zh: zh);
+          await tester.pumpWidget(
+            MaterialApp(
+              home: SudokuHome(store: db, now: () => DateTime(2028, 12, 31)),
+            ),
           );
-          expect(rect.left, greaterThanOrEqualTo(0), reason: name);
-          expect(rect.right, lessThanOrEqualTo(size.width), reason: name);
-        }
-
-        for (final name in [
-          'cell-0',
-          'cell-80',
-          'digit-9',
-          'solve',
-          'scan',
-          'settings',
-        ]) {
-          visible(name);
-        }
-        Future<void> tap(String name) async {
-          await tester.tap(key(name));
           await tester.pumpAndSettle();
-        }
+          Finder key(String name) => find.byKey(Key(name));
+          void visible(String name) {
+            expect(key(name), findsOneWidget);
+            final rect = tester.getRect(key(name));
+            expect(rect.top, greaterThanOrEqualTo(top), reason: name);
+            expect(
+              rect.bottom,
+              lessThanOrEqualTo(size.height - bottom),
+              reason: name,
+            );
+            expect(rect.left, greaterThanOrEqualTo(0), reason: name);
+            expect(rect.right, lessThanOrEqualTo(size.width), reason: name);
+          }
 
-        await tap('cell-0');
-        await tester.sendKeyEvent(LogicalKeyboardKey.numpad8);
-        await tester.pumpAndSettle();
-        expect(db.record.grid[0][0], 8);
-        await tester.sendKeyEvent(LogicalKeyboardKey.numpad0);
-        await tester.pumpAndSettle();
-        expect(db.record.grid[0][0], 0);
-        await tap('settings');
-        await tester.ensureVisible(key('privacy'));
-        await tap('privacy');
-        expect(find.text('Still Sudoku  ·  1.0.0'), findsOneWidget);
-        await tester.tap(find.text(zh ? '關閉' : 'Close'));
-        await tester.pumpAndSettle();
-        await tester.ensureVisible(key('language'));
-        await tap('language');
-        await tester.tap(find.text(zh ? 'Cancel' : '取消'));
-        await tester.pumpAndSettle();
-        expect(find.text(zh ? '拍照辨識' : 'Scan photo'), findsOneWidget);
-        await tap('mode-practice');
-        for (final name in [
-          'cell-0',
-          'cell-80',
-          'digit-9',
-          'solve',
-          'primary-mode-action',
-        ]) {
-          visible(name);
-        }
-        await tap('mode-daily');
-        expect(key('day-2028-12-31'), findsOneWidget);
-        await tester.pumpWidget(const SizedBox());
-        await tester.pumpAndSettle();
-      });
+          for (final name in [
+            'cell-0',
+            'cell-80',
+            'digit-9',
+            'solve',
+            'scan',
+            'settings',
+          ]) {
+            visible(name);
+          }
+          Future<void> tap(String name) async {
+            await tester.tap(key(name));
+            await tester.pumpAndSettle();
+          }
+
+          await tap('cell-0');
+          await tester.sendKeyEvent(LogicalKeyboardKey.numpad8);
+          await tester.pumpAndSettle();
+          expect(db.record.grid[0][0], 8);
+          await tester.sendKeyEvent(LogicalKeyboardKey.numpad0);
+          await tester.pumpAndSettle();
+          expect(db.record.grid[0][0], 0);
+          await tap('settings');
+          await tester.ensureVisible(key('privacy'));
+          await tap('privacy');
+          expect(find.text('Still Sudoku  ·  1.0.0'), findsOneWidget);
+          await tester.tap(find.text(zh ? '關閉' : 'Close'));
+          await tester.pumpAndSettle();
+          await tester.ensureVisible(key('language'));
+          await tap('language');
+          await tester.tap(find.text(zh ? 'Cancel' : '取消'));
+          await tester.pumpAndSettle();
+          expect(find.text(zh ? '拍照辨識' : 'Scan photo'), findsOneWidget);
+          await tap('mode-practice');
+          for (final name in [
+            'cell-0',
+            'cell-80',
+            'digit-9',
+            'solve',
+            'primary-mode-action',
+          ]) {
+            visible(name);
+          }
+          await tap('mode-daily');
+          expect(key('day-2028-12-31'), findsOneWidget);
+          await tester.pumpWidget(const SizedBox());
+          await tester.pumpAndSettle();
+        },
+        variant: TargetPlatformVariant.only(
+          ios ? TargetPlatform.iOS : TargetPlatform.android,
+        ),
+      );
     }
   }
 }
