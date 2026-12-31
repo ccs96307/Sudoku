@@ -10,6 +10,13 @@
 
 Apple 的[測試說明](https://testflight.apple.com/)規定每個 build 最多可測 90 天，從上傳時計。安裝、更新、邀請及 Apple 的測試版驗證需要網路。遊戲本身不靠連線，但 TestFlight 不是永久配送方式。長期使用需要另外做正式發行。
 
+## 1.0.0 (1) 驗收紀錄 · 2027-01-01（台北）
+
+- Git `e0724e6`：Mac mini M2、Xcode 26.3、iOS 26.2 SDK。靜態分析與 31 項 Flutter 測試通過，完成封存、IPA 內容檢查及簽章驗證。Apple 接收上傳，處理完成，內部群組顯示 **Testing**。這不等於已在實體手機安裝。
+- Git `debe0b1`：只補測試，不變更 App 執行碼。乾淨原始碼下 32 項 Flutter 測試通過，兩項 iPhone 模擬器整合測試通過。測試用合成圖含 29 個題目數字，涵蓋回填、故意填入衝突、修正、冷啟資料庫、按 Solve 及復原；另驗證暫存清理不碰旁邊的檔案。
+- 本機對照 2024 閏年 366 天、每天四個難度，共 1,464 道。Dart VM 與 Web 的 ID、原盤、解答、難度分級一致且各題唯一解。這是引擎檢驗，並非在 iPhone 逐一操作 1,464 題。
+- **下一次發行**：Apple 的 `ITMS-90725` 和 `ITMS-90068` 是預告，不阻擋本次測試。依[上傳規格](https://developer.apple.com/app-store/submitting/)，2027 年 4 月起須選用 Xcode 27 或更新版本與 iOS 27 或更新 SDK，最低部署版本至少 iOS 15。屆時同步檢查兩個 workflow（含模擬器 runtime 篩選）、Runner、Podfile、AppFrameworkInfo.plist、Flutter 及原生外掛相容性，先跑模擬器再簽署。此版本已採用 [UIScene](https://docs.flutter.dev/release/breaking-changes/uiscenedelegate)，但尚未以 Xcode 27 驗收。
+
 ## 首輪真機檢查
 
 - **離線續玩**：先完成安裝，切飛航模式。選每日挑戰，記下日期和難度，填一格、加入筆記及收藏，切換到背景，再重開；確認資料保留。換一天再開，舊盤不應被換掉。到日曆應能找到原盤。
@@ -19,7 +26,7 @@ Apple 的[測試說明](https://testflight.apple.com/)規定每個 build 最多�
 
 ## 開發與重現
 
-使用 Flutter 3.38.5 / Dart 3.10.4。Xcode 專案部署目標 iOS 13.0；能否安裝當前的 TestFlight 另以 App Store 相容性為準。原生開發用 macOS、Xcode 26.3 和 CocoaPods；在根目錄執行：
+本次使用 Flutter 3.38.5 / Dart 3.10.4。Xcode 專案部署目標 iOS 13.0；能否安裝當前的 TestFlight 另以 App Store 相容性為準。原生開發用 macOS、Xcode 26.3 和 CocoaPods；在根目錄執行：
 
 ```bash
 uv run --no-project tools/check_ios.py
@@ -45,5 +52,5 @@ flutter run
 - **Still Sudoku - iOS offline integration test**：在獨立 iPhone 模擬器執行離線整合測試，不設定發行金鑰，不送出 IPA。
 - **Still Sudoku - TestFlight Internal**：執行測試、套用 profile，強制檢查 `testFlightInternalTestingOnly`、建立 IPA，核對版本、簽署、用途字串、離線模型及權限。匯出 IPA 後，可再以 `uv run --no-project tools/check_ios.py` 加上檔案路徑檢查內容；真正的簽章檢查由 Mac 上的 `codesign` 執行。
 - [上傳設定](https://docs.codemagic.io/yaml-publishing/app-store-connect/)中的 `submit_to_testflight: false` 表示不送外部 Beta App Review，不影響上傳至 App Store Connect。`submit_to_app_store: false` 排除公開商店審核。
-- 等待 App Store Connect 處理完成後，到 **TestFlight → Still Sudoku Internal → Builds** 選取指定版本，填寫測試重點。只加入獲授權的[內部測試人員](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/)。Codemagic 完成、Apple 已處理、群組已分配、使用者已安裝是不同狀態。
+- 等待 App Store Connect 處理完成後，到 **TestFlight → Still Sudoku Internal → Builds** 選取指定版本；若有提示，再填寫測試重點。只加入獲授權的[內部測試人員](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/)。Codemagic 完成、Apple 已處理、群組已分配、使用者已安裝是不同狀態。
 - Apple 若仍在處理，先查 Build Uploads，不要連續重傳相同版本。若是簽章到期，先在管理介面重新核對發行憑證、App ID 和相符描述檔。這個內部專用 build 不可直接改送公開審核。
